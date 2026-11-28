@@ -23,7 +23,7 @@ Every kernel produces output identical to a CPU reference merge/sort, and its ex
 - [ ] CPU reference implementations (Algorithm 1 sequential merge, std::sort) and a randomized correctness harness for every kernel
 - [ ] Timing harness (CUDA events, warm-up, repeated runs) writing CSV, plus plots for Q2a, Q2b, Q3
 - [ ] Readable, well-commented code plus a README with build and run instructions
-- [ ] Slides: 4–7 results slides, plus code-explanation slides, for a talk of 8–10 minutes without questions
+- [ ] Slides: 5–6 results slides (the subject says more than 4 and fewer than 7), plus code-explanation slides, for a talk of 8–10 minutes without questions
 
 ### Out of Scope
 
