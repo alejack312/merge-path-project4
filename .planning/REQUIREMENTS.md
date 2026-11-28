@@ -73,6 +73,33 @@ Deferred: only if the time allows after the v1 code freeze.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
+| ENV-01 | Phase 1 | Pending |
+| ENV-02 | Phase 1 | Pending |
+| ENV-03 | Phase 1 | Pending |
+| HARN-01 | Phase 2 | Pending |
+| HARN-02 | Phase 2 | Pending |
+| HARN-03 | Phase 2 | Pending |
+| HARN-04 | Phase 2 | Pending |
+| HARN-05 | Phase 2 | Pending |
+| MP-01 | Phase 2 | Pending |
+| MP-02 | Phase 2 | Pending |
+| BM-01 | Phase 3 | Pending |
+| BM-02 | Phase 3 | Pending |
+| BM-03 | Phase 3 | Pending |
+| BS-01 | Phase 3 | Pending |
+| BS-02 | Phase 3 | Pending |
+| LM-01 | Phase 4 | Pending |
+| LM-02 | Phase 4 | Pending |
+| LM-03 | Phase 4 | Pending |
+| PRES-01 | Phase 5 | Pending |
+| PRES-02 | Phase 5 | Pending |
+| PRES-03 | Phase 5 | Pending |
+| PRES-06 | Phase 5 | Pending |
+| PRES-04 | Phase 6 | Pending |
+| PRES-05 | Phase 6 | Pending |
+| PRES-07 | Phase 6 | Pending |
+
+**Coverage:** 25/25 v1 requirements mapped, no orphans.
 
 ---
 *Requirements defined: 2026-11-28*
