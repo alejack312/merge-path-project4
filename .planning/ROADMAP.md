@@ -2,7 +2,7 @@
 
 ## Overview
 
-Four CUDA kernels built on one merge-path diagonal search. First we get a GPU host working and bring in Koshik's existing code. Then we build the shared harness and Q1, which checks the search against a CPU oracle. After that, two independent tracks run in parallel: Q2a then Q2b (batch merge, then batch sort), and Q3 (large partitioned merge). The work ends with measurement and plots, then slides, rehearsal and submission on 9 Dec 2026 for the talk on 10 Dec.
+Four CUDA kernels built on one merge-path diagonal search. First we get a GPU host working and bring in Koshik's existing code. Then we build the shared harness and Q1, which checks the search against a CPU oracle. After that, Phases 3 and 4 run in parallel using the owner split from the team planning doc: Alejandro builds Q2a while Koshik builds the Q3 partition kernel, then Koshik builds Q2b while Alejandro builds the Q3 merge kernel. The Q3 split-point array (aSplit[]) is the interface between the two Q3 halves, so agree on it at the start of Phase 4. The work ends with measurement and plots, then slides, rehearsal and submission on 9 Dec 2026 for the talk on 10 Dec.
 
 ## Phases
 
@@ -20,6 +20,7 @@ Four CUDA kernels built on one merge-path diagonal search. First we get a GPU ho
 **Mode:** mvp
 **Target date**: 2026-11-30
 **Depends on**: Nothing (first phase)
+**Owners**: Joint (Koshik + Alejandro)
 **Requirements**: ENV-01, ENV-02, ENV-03
 **Success Criteria** (what must be TRUE):
   1. A hello-kernel compiles and runs on the chosen GPU host, and the README records the GPU name, compute capability and nvcc version
@@ -34,6 +35,7 @@ Four CUDA kernels built on one merge-path diagonal search. First we get a GPU ho
 **Mode:** mvp
 **Target date**: 2026-12-01
 **Depends on**: Phase 1
+**Owners**: Joint harness; Q1 `mergeSmall_k`: Koshik (primary), Alejandro (review)
 **Requirements**: HARN-01, HARN-02, HARN-03, HARN-04, HARN-05, MP-01, MP-02
 **Success Criteria** (what must be TRUE):
   1. Running Q1 prints PASS for every size from 1 to 1024 across the full edge-case suite (empty A or B, disjoint ranges, all keys equal, keys in 0..3, uneven splits). A failing run prints the first mismatching index
@@ -47,6 +49,7 @@ Four CUDA kernels built on one merge-path diagonal search. First we get a GPU ho
 **Mode:** mvp
 **Target date**: 2026-12-05 (track A, starts 2 Dec, parallel with Phase 4)
 **Depends on**: Phase 2
+**Owners**: Q2a `mergeSmallBatch_k`: Alejandro (primary), Koshik (review); Q2b `sortSmallBatch_k`: Koshik (primary), Alejandro (review)
 **Requirements**: BM-01, BM-02, BM-03, BS-01, BS-02
 **Success Criteria** (what must be TRUE):
   1. mergeSmallBatch_k prints PASS for N=1001 and d in {2, 3, 100, 1000, 1024}, with numBlocks both too small and too large
@@ -60,6 +63,7 @@ Four CUDA kernels built on one merge-path diagonal search. First we get a GPU ho
 **Mode:** mvp
 **Target date**: 2026-12-05 (track B, starts 2 Dec, parallel with Phase 3)
 **Depends on**: Phase 2
+**Owners**: Joint: Koshik writes the partition kernel, Alejandro writes the merge kernel, then each reviews the other's
 **Requirements**: LM-01, LM-02, LM-03
 **Success Criteria** (what must be TRUE):
   1. The partition + merge output matches std::merge, including at tile boundaries (multiples of T) and with keys drawn from 0..3
@@ -74,6 +78,7 @@ Four CUDA kernels built on one merge-path diagonal search. First we get a GPU ho
 **Mode:** mvp
 **Target date**: 2026-12-06 (code freeze)
 **Depends on**: Phase 3, Phase 4
+**Owners**: Alejandro (primary), Koshik (review)
 **Requirements**: PRES-01, PRES-02, PRES-03, PRES-06
 **Success Criteria** (what must be TRUE):
   1. Running `scripts/plot.py` on the CSV produces the time-vs-d figures for Q2a, Q2b and Q3
@@ -87,6 +92,7 @@ Four CUDA kernels built on one merge-path diagonal search. First we get a GPU ho
 **Mode:** mvp
 **Target date**: 2026-12-09 (talk 2026-12-10)
 **Depends on**: Phase 5
+**Owners**: Joint; Koshik presents Q1 and Q2b, Alejandro presents Q2a and Q3
 **Requirements**: PRES-04, PRES-05, PRES-07
 **Success Criteria** (what must be TRUE):
   1. The deck has 5-6 results slides plus code-explanation slides, each with a named speaker, and the speaking time is split evenly
