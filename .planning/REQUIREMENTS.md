@@ -7,9 +7,9 @@
 
 ### Environment
 
-- [x] **ENV-01**: A team member can compile and run a CUDA program on the chosen GPU host. The GPU name, compute capability and nvcc version are recorded in the README.
-- [x] **ENV-02**: Any code Koshik has already written is inventoried and either merged into this repo or explicitly discarded.
-- [x] **ENV-03**: `make` (or one documented `nvcc` command per question) builds every question with `-O3 -std=c++17 -lineinfo -arch=sm_XX` for the target GPU.
+- [ ] **ENV-01**: A team member can compile and run a CUDA program on the chosen GPU host. The GPU name, compute capability and nvcc version are recorded in the README.
+- [ ] **ENV-02**: Any code Koshik has already written is inventoried and either merged into this repo or explicitly discarded.
+- [ ] **ENV-03**: `make` (or one documented `nvcc` command per question) builds every question with `-O3 -std=c++17 -lineinfo -arch=sm_XX` for the target GPU.
 
 ### Harness
 
@@ -73,9 +73,9 @@ Deferred: only if the time allows after the v1 code freeze.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| ENV-01 | Phase 1 | Complete |
-| ENV-02 | Phase 1 | Complete |
-| ENV-03 | Phase 1 | Complete |
+| ENV-01 | Phase 1 | Pending (01-02 host session) |
+| ENV-02 | Phase 1 | Pending (01-02 host session) |
+| ENV-03 | Phase 1 | Pending (01-02 host session) |
 | HARN-01 | Phase 2 | Pending |
 | HARN-02 | Phase 2 | Pending |
 | HARN-03 | Phase 2 | Pending |
