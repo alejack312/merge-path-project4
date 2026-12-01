@@ -42,7 +42,11 @@ Four CUDA kernels built on one merge-path diagonal search. First we get a GPU ho
   2. `merge_path.cuh` holds the only diagonal search, and it uses one tie rule (A wins equal keys)
   3. A timed Q1 run appends a CSV row with the median of at least 10 event-timed repetitions after a warm-up, host-device copies excluded, and the GPU name
   4. `compute-sanitizer` memcheck and racecheck report no errors on mergeSmall_k. Later kernels reuse the same sanitizer command
-**Plans**: TBD
+**Plans**: 4 plans
+  - [ ] 02-01-PLAN.md — Shared edge-case header, check_equal first-bad-index, CPU suite for n=1..1024, test_cpu target (wave 1)
+  - [ ] 02-02-PLAN.md — mergeSmall_k kernel + driver (--all/--quick), GPU run, tagged stability (wave 2)
+  - [ ] 02-03-PLAN.md — Event timing stats, CSV appender, `q1 --time` (wave 3)
+  - [ ] 02-04-PLAN.md — compute-sanitizer script and `make sanitize` (wave 3)
 
 ### Phase 3: Q2a Batch Merge then Q2b Batch Sort
 **Goal**: Many small pairs are merged and many small arrays are sorted in one launch each, both correct, timed and explained across d
