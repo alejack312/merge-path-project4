@@ -1,10 +1,24 @@
-// check.h — exact comparison against a CPU oracle (HARN-02).
+/**
+ * @file check.h
+ * @brief Exact comparison of a kernel's output against a CPU oracle (HARN-02).
+ */
 #pragma once
 
 #include <cstdio>
 #include <vector>
 
-// Prints PASS, or FAIL with the first mismatching index, and returns the result.
+/**
+ * @brief Compares two vectors element by element and prints the verdict.
+ *
+ * Prints "PASS <label>", or "FAIL <label>" with the size mismatch or the first
+ * mismatching index and both values.
+ *
+ * @tparam T     Element type; must support == and conversion to long long.
+ * @param label  Name of the test case, printed in the verdict.
+ * @param got    Output produced by the kernel (copied back to the host).
+ * @param want   Expected output from the CPU oracle.
+ * @return       true if the vectors are identical.
+ */
 template <typename T>
 bool check_equal(const char* label, const std::vector<T>& got, const std::vector<T>& want)
 {

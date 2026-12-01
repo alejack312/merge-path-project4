@@ -1,7 +1,10 @@
-// cuda_utils.h — error checking and kernel timing (nvcc only).
-//
-// Timing uses CUDA events, not the course timer.h: timer.h calls clock(),
-// which measures host CPU time, not GPU kernel time (HARN-04).
+/**
+ * @file cuda_utils.h
+ * @brief Error checking and kernel timing (nvcc only).
+ *
+ * Timing uses CUDA events, not the course timer.h: timer.h calls clock(),
+ * which measures host CPU time, not GPU kernel time (HARN-04).
+ */
 #pragma once
 
 #include <algorithm>
@@ -10,6 +13,11 @@
 #include <vector>
 #include <cuda_runtime.h>
 
+/**
+ * @brief Wraps a CUDA runtime call; on failure prints the call, file, line and
+ *        error string, then exits. Without it CUDA errors pass silently.
+ * @param call  Any expression returning cudaError_t, e.g. cudaMalloc(&p, bytes).
+ */
 #define CUDA_CHECK(call)                                                        \
     do {                                                                        \
         cudaError_t err_ = (call);                                              \
@@ -20,11 +28,23 @@
         }                                                                       \
     } while (0)
 
-// Call right after a kernel launch: catches launch-configuration errors.
+/**
+ * @brief Checks the most recent kernel launch. Call right after kernel<<<...>>>()
+ *        to catch launch-configuration errors (e.g. more than 1024 threads per block).
+ */
 #define CUDA_CHECK_LAUNCH() CUDA_CHECK(cudaGetLastError())
 
-// Runs launch() once to warm up, then `reps` timed times; returns the median in ms.
-// launch must only enqueue kernels: host<->device copies stay outside the timing.
+/**
+ * @brief Times a kernel launch with CUDA events and returns the median.
+ *
+ * Runs launch() once to warm up (context and module load), then `reps` timed
+ * times, each bracketed by events on the default stream.
+ *
+ * @tparam Launch  Callable with no arguments, e.g. a lambda that launches the kernel.
+ * @param launch   Must only enqueue kernels: host<->device copies stay outside the timing.
+ * @param reps     Number of timed repetitions (default 20).
+ * @return         Median kernel time in milliseconds.
+ */
 template <typename Launch>
 float time_kernel_ms(Launch launch, int reps = 20)
 {
@@ -52,7 +72,10 @@ float time_kernel_ms(Launch launch, int reps = 20)
     return times[reps / 2];
 }
 
-// Prints the device name and compute capability; record these in the README and CSV.
+/**
+ * @brief Prints the current device's name, compute capability (sm_XX) and memory.
+ *        Record this line in the README and in every results CSV.
+ */
 inline void print_device_info()
 {
     int dev = 0;

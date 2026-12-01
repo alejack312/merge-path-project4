@@ -15,6 +15,12 @@
 #include "data_gen.h"
 #include "merge_path.cuh"
 
+/**
+ * @brief Merges A and B by playing every GPU "thread" k serially, as the Q1 kernel will.
+ * @param A  Sorted first input.
+ * @param B  Sorted second input.
+ * @return   merge_path_element(..., k) for every k in [0, |A| + |B|).
+ */
 static std::vector<int> merge_by_diagonals(const std::vector<int>& A, const std::vector<int>& B)
 {
     std::vector<int> out(A.size() + B.size());
@@ -23,13 +29,24 @@ static std::vector<int> merge_by_diagonals(const std::vector<int>& A, const std:
     return out;
 }
 
+/// Number of failed cases; main() returns nonzero if any failed.
 static int failures = 0;
 
+/**
+ * @brief Runs one case: diagonal merge vs std::merge, prints PASS/FAIL, counts failures.
+ * @param label  Case name printed in the verdict.
+ * @param A      Sorted first input.
+ * @param B      Sorted second input.
+ */
 static void run(const std::string& label, const std::vector<int>& A, const std::vector<int>& B)
 {
     if (!check_equal(label.c_str(), merge_by_diagonals(A, B), cpu_merge(A, B))) ++failures;
 }
 
+/**
+ * @brief Runs the HARN-03 edge-case suite plus a stability check.
+ * @return 0 if every case passes, 1 otherwise.
+ */
 int main()
 {
     const unsigned seed = 12345;
