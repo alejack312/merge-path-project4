@@ -111,7 +111,7 @@ Four CUDA kernels built on one merge-path diagonal search. First we get a GPU ho
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Environment & Code Inventory | 0/TBD | Not started | - |
+| 1. Environment & Code Inventory | 1/2 | In Progress|  |
 | 2. Harness & Q1 Single-Block Merge | 0/TBD | Not started | - |
 | 3. Q2a Batch Merge then Q2b Batch Sort | 0/TBD | Not started | - |
 | 4. Q3 Large Partitioned Merge | 0/TBD | Not started | - |
