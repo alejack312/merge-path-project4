@@ -24,7 +24,7 @@ d = 1024 at 2.04 ms, versus 0.85 ms for d = 1000. That is 2.4x the time for 2.4%
   d <= 768 were probably measured on the fast level, so the first curve mixes both levels and
   is **not comparable row to row**.
 
-### Hypothesis (unverified at time of writing)
+### Hypothesis (unverified at time of writing; see the warm re-run below, which does not confirm it)
 The T4 (70 W, passively cooled) lowers its SM clock under sustained load because of power
 or temperature limits. The 1-launch warm-up in `time_kernel_ms` cannot reach that steady state.
 
@@ -58,11 +58,22 @@ warm-up per d. `nvidia-smi` logged the clocks every 500 ms during both passes (1
   in both orders.
 - **Forward and reverse agree** within about 1–3% for d >= 128, so the order of measurement
   no longer shapes the curve.
-- **The clock log confirms the cause.** At idle the GPU sat at 1590 MHz (its maximum). Under
-  sustained load it dropped to 1260–1365 MHz at about 68–70 W, with throttle reason `0x4`
-  (SW power cap; the T4's limit is 70 W). So the GPU runs at its full clock only for a short
-  time before the power cap pulls it down. The first sweep and the d = 1000..1024 re-run
-  caught some rows before that drop and some after.
+- **The clock log shows power-cap throttling, but that does not explain the slow level.**
+  At idle the GPU sat at 1590 MHz (its maximum). Under sustained load it dropped to
+  1260–1365 MHz at about 68–70 W, with throttle reason `0x4` (SW power cap in NVML's
+  clock-event-reason bitmask; recalled from NVML docs and not re-checked; the T4's limit is
+  70 W). But these warm, power-capped runs are the **fast** ones (about 1.06 ms at
+  d = 1000–1024), even faster than the "fast" level in the earlier re-run (1.18–1.35 ms). The
+  earlier slow level (about 2.11 ms) is about 2x slower than that, and an SM clock drop from
+  about 1590 to about 1300 MHz cannot cause a 2x slowdown. **So the hypothesis above is not
+  confirmed.** Whatever caused the 2.11 ms state did not happen in this run, and its cause
+  is still unknown. Candidates (none tested): memory-clock changes that the SM clock doesn't
+  show, another tenant on the shared Colab host, or leftover state from the sanitizer runs
+  just before.
+- **What the fix does guarantee:** with the warm-up, both passes measured every d in one
+  state, the result does not depend on order, and the d = 1024 outlier is gone. If a later
+  session shows the 2.11 ms level again, the matching `unix_ms` rows plus a clock log that
+  also records `clocks.mem` are the way to find it.
 - **Remaining noise:** the clock still moves within about 1260–1365 MHz under the cap. Read
   differences below about 3% as noise.
 - **Use this file for plots.** Report the forward pass, with the reverse pass as the
