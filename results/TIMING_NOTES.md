@@ -38,3 +38,39 @@ or temperature limits. The 1-launch warm-up in `time_kernel_ms` cannot reach tha
 
 `q2a_sweep_t4.csv` is kept as the record of the first, uncontrolled run. Do not plot it.
 Use `q2a_sweep_t4_warm.csv`, once it exists.
+
+### Warm re-run (commit 0d4dcfe, same T4 session): result
+
+`q2a_sweep_t4_warm.csv` holds a forward pass and a `--reverse` pass, each with a 3000 ms
+warm-up per d. `nvidia-smi` logged the clocks every 500 ms during both passes (176 samples).
+
+| d | forward ms | reverse ms | diff |
+|------|-------|-------|------|
+| 2    | 0.0055 | 0.0071 | small-d values are a few microseconds, so noise dominates |
+| 32   | 0.0243 | 0.0266 | 9% |
+| 128  | 0.1145 | 0.1183 | 3% |
+| 512  | 0.4983 | 0.5093 | 2% |
+| 513  | 0.6221 | 0.6241 | 0.3% |
+| 1000 | 1.0421 | 1.0667 | 2% |
+| 1024 | 1.0557 | 1.0650 | 1% |
+
+- **The d = 1024 outlier is gone.** d = 1024 now takes the same time as d = 1000 (about 1.06 ms)
+  in both orders.
+- **Forward and reverse agree** within about 1–3% for d >= 128, so the order of measurement
+  no longer shapes the curve.
+- **The clock log confirms the cause.** At idle the GPU sat at 1590 MHz (its maximum). Under
+  sustained load it dropped to 1260–1365 MHz at about 68–70 W, with throttle reason `0x4`
+  (SW power cap; the T4's limit is 70 W). So the GPU runs at its full clock only for a short
+  time before the power cap pulls it down. The first sweep and the d = 1000..1024 re-run
+  caught some rows before that drop and some after.
+- **Remaining noise:** the clock still moves within about 1260–1365 MHz under the cap. Read
+  differences below about 3% as noise.
+- **Use this file for plots.** Report the forward pass, with the reverse pass as the
+  error bar, or plot their mean.
+
+Observed shape (warm data, for the slides; the explanations below are not verified):
+- ns per element is high for d <= 8, falls to its lowest at d = 16–32, then stays flat at
+  about 0.09–0.10 ns/element up to d = 1024. This looks like a memory-bound kernel once
+  there's enough work per launch.
+- d = 513 is about 20% worse per element than d = 512. Only one 513-thread pair fits per
+  block, so a block is about half full; this is the `(1024/d)*d` thread-count rule at work.
