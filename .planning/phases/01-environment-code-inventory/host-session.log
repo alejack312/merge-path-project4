@@ -37,3 +37,18 @@ PASS d=1024 nA=1024 blocks=1001
 PASS d=1024 nA=1024 blocks=3003
 PASS d=1024 nA=1024 blocks=65535
 160 / 160 cases passed
+
+# --- Q2a GPU session, 2026-12-02 (same T4 host) ---
+$ make -f Makefile -f q2a.mk SM=75 q2a && ./q2a --verify
+nvcc -O3 -std=c++17 -lineinfo -arch=sm_75 -Icommon src/q2a_merge_small_batch.cu -o q2a
+GPU: Tesla T4 (sm_75), 15.6 GB
+seed 20261202
+160 / 160 cases passed
+PASS
+
+$ compute-sanitizer --tool {memcheck,racecheck,synccheck} ./q2a --verify --quick | tail -2
+== memcheck   PASS / ERROR SUMMARY: 0 errors
+== racecheck  PASS / RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)
+== synccheck  PASS / ERROR SUMMARY: 0 errors
+
+$ ./q2a --sweep   -> results/q2a_sweep_t4.csv
