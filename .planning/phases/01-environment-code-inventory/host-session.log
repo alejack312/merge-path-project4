@@ -1,0 +1,39 @@
+# GPU host session, 2026-12-02, Google Colab (T4 GPU runtime)
+# Output transcribed from the notebook cells; commands shown with $.
+
+$ git log --oneline -1
+e7f9f7e (HEAD -> main, origin/main, origin/HEAD) feat: add CPU emulation test for the Q2a batch merge grid
+
+$ nvidia-smi --query-gpu=name,compute_cap,driver_version --format=csv
+name, compute_cap, driver_version
+Tesla T4, 7.5, 580.82.07
+
+$ nvcc --version | tail -2
+Cuda compilation tools, release 13.0, V13.0.88
+Build cuda_13.0.r13.0/compiler.36424714_0
+
+$ command -v make g++
+/usr/bin/make
+/usr/bin/g++
+
+$ make -n SM=75 probe
+nvcc -O3 -std=c++17 -lineinfo -arch=sm_75 -Icommon src/probe.cu -o probe
+
+$ make SM=75 probe && ./probe
+nvcc -O3 -std=c++17 -lineinfo -arch=sm_75 -Icommon src/probe.cu -o probe
+GPU: Tesla T4 (sm_75), 15.6 GB
+median ms: 0.004800
+DeviceSegmentedSort temp_storage_bytes: 511
+PASS
+
+$ g++ -O2 -std=c++17 -Icommon tests/test_merge_path_cpu.cpp -o t && ./t | tail -3
+PASS n=1024 nA=1024 keys<=1000000
+PASS stability (A wins ties)
+ALL PASS
+
+$ g++ -O2 -std=c++17 -Wall -Wextra -I common tests/test_batch_cpu.cpp -o test_batch && ./test_batch | tail -5
+PASS d=1024 nA=1024 blocks=7
+PASS d=1024 nA=1024 blocks=1001
+PASS d=1024 nA=1024 blocks=3003
+PASS d=1024 nA=1024 blocks=65535
+160 / 160 cases passed
