@@ -1,4 +1,7 @@
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <random>
 #include <string>
@@ -48,7 +51,12 @@ __global__ void mergeSmallBatch_k(
 // Driver (host code). Everything above this line is the graded kernel.
 //
 //   ./q2a --verify [--quick]  correctness vs std::merge, several grid sizes
-//   ./q2a --sweep             CSV of median kernel time vs d (N = 10000 pairs)
+//   ./q2a --sweep [--warmup-ms W] [--reverse]
+//                             CSV of median kernel time vs d (N = 10000 pairs).
+//                             Before timing each d the kernel runs back to back for W ms
+//                             (default 3000) so the GPU reaches its sustained clock; see
+//                             results/TIMING_NOTES.md. unix_ms lets rows be matched to an
+//                             nvidia-smi clock log. --reverse runs d from large to small.
 // ---------------------------------------------------------------------------
 
 /**
@@ -129,12 +137,25 @@ static int verify(bool quick, std::mt19937& rng)
     return failures == 0 ? 0 : 1;
 }
 
-/** @brief Timing: median of 20 launches per d, exact grid, nA = d/2. Kernel time only. */
-static int sweep(std::mt19937& rng)
+/** @brief Milliseconds since the Unix epoch, to line rows up with an nvidia-smi log. */
+static long long unix_ms()
+{
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+/**
+ * @brief Timing: per d, warm up for warmupMs, then median of 20 launches (kernel time only).
+ * @param warmupMs  Back-to-back launches before timing, so every d is measured at the
+ *                  GPU's sustained clock instead of whatever state the previous d left.
+ * @param reverse   Run d from large to small, to check the curve does not depend on order.
+ */
+static int sweep(std::mt19937& rng, int warmupMs, bool reverse)
 {
     const size_t N = 10000;
-    const size_t ds[] = {2, 4, 8, 16, 32, 64, 100, 128, 256, 512, 513, 768, 1000, 1024};
-    std::printf("question,d,N,nA,tpb,numBlocks,median_ms,ns_per_elem\n");
+    std::vector<size_t> ds = {2, 4, 8, 16, 32, 64, 100, 128, 256, 512, 513, 768, 1000, 1024};
+    if (reverse) std::reverse(ds.begin(), ds.end());
+    std::printf("question,d,N,nA,tpb,numBlocks,median_ms,ns_per_elem,warmup_ms,unix_ms\n");
     for (size_t d : ds) {
         const size_t nA = d / 2, ppb = batch_ppb(d), tpb = batch_tpb(d);
         const size_t numBlocks = (N + ppb - 1) / ppb;
@@ -146,25 +167,40 @@ static int sweep(std::mt19937& rng)
         CUDA_CHECK(cudaMalloc(&dM, bytes));
         CUDA_CHECK(cudaMalloc(&dOut, bytes));
         CUDA_CHECK(cudaMemcpy(dM, M.data(), bytes, cudaMemcpyHostToDevice));
-        const float ms = time_kernel_ms([&] {
+        auto launch = [&] {
             mergeSmallBatch_k<<<(unsigned)numBlocks, (unsigned)tpb>>>(dM, dOut, N, d, nA);
-        });
+        };
+
+        // Warm-up: keep the GPU busy until it settles at its sustained clock.
+        const auto t0 = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(warmupMs)) {
+            for (int k = 0; k < 50; ++k) launch();
+            CUDA_CHECK_LAUNCH();
+            CUDA_CHECK(cudaDeviceSynchronize());
+        }
+
+        const float ms = time_kernel_ms(launch);
         CUDA_CHECK(cudaFree(dM));
         CUDA_CHECK(cudaFree(dOut));
-        std::printf("q2a,%zu,%zu,%zu,%zu,%zu,%.6f,%.4f\n", d, N, nA, tpb, numBlocks, ms,
-                    ms * 1e6 / double(N * d));
+        std::printf("q2a,%zu,%zu,%zu,%zu,%zu,%.6f,%.4f,%d,%lld\n", d, N, nA, tpb, numBlocks, ms,
+                    ms * 1e6 / double(N * d), warmupMs, unix_ms());
+        std::fflush(stdout);
     }
     return 0;
 }
 
 int main(int argc, char** argv)
 {
-    bool doSweep = false, quick = false;
+    bool doSweep = false, quick = false, reverse = false;
+    int warmupMs = 3000;
     for (int a = 1; a < argc; ++a) {
         if (!std::strcmp(argv[a], "--sweep")) doSweep = true;
         else if (!std::strcmp(argv[a], "--quick")) quick = true;
+        else if (!std::strcmp(argv[a], "--reverse")) reverse = true;
+        else if (!std::strcmp(argv[a], "--warmup-ms") && a + 1 < argc) warmupMs = std::atoi(argv[++a]);
         else if (std::strcmp(argv[a], "--verify")) {
-            std::printf("usage: %s [--verify [--quick] | --sweep]\n", argv[0]);
+            std::printf("usage: %s [--verify [--quick] | --sweep [--warmup-ms W] [--reverse]]\n",
+                        argv[0]);
             return 2;
         }
     }
@@ -172,5 +208,5 @@ int main(int argc, char** argv)
     std::mt19937 rng(seed);
     print_device_info();
     std::printf("seed %u\n", seed);
-    return doSweep ? sweep(rng) : verify(quick, rng);
+    return doSweep ? sweep(rng, warmupMs, reverse) : verify(quick, rng);
 }
