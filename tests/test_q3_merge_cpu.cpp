@@ -76,14 +76,15 @@ static Emulated emulate_merge_tile(const std::vector<int>& A, const std::vector<
         const size_t lenA = a1 - a0, lenB = b1 - b0, tileN = lenA + lenB;
 
         const size_t wantN = (d - b * Q3_TILE < size_t(Q3_TILE)) ? d - b * Q3_TILE : Q3_TILE;
-        if (r.tileError.empty() &&
-            (tileN != wantN || lenA > size_t(Q3_TILE) || lenB > size_t(Q3_TILE) ||
-             a1 > nA || b1 > nB || a0 > a1 || b0 > b1)) {
-            char buf[200];
-            std::snprintf(buf, sizeof buf,
-                          "tile %zu: a=[%zu,%zu) b=[%zu,%zu) tileN=%zu, expected %zu",
-                          b, a0, a1, b0, b1, tileN, wantN);
-            r.tileError = buf;
+        if (tileN != wantN || lenA > size_t(Q3_TILE) || lenB > size_t(Q3_TILE) ||
+            a1 > nA || b1 > nB || a0 > a1 || b0 > b1) {
+            if (r.tileError.empty()) {
+                char buf[200];
+                std::snprintf(buf, sizeof buf,
+                              "tile %zu: a=[%zu,%zu) b=[%zu,%zu) tileN=%zu, expected %zu",
+                              b, a0, a1, b0, b1, tileN, wantN);
+                r.tileError = buf;
+            }
             continue;  // out-of-range slice: do not read past A or B
         }
 

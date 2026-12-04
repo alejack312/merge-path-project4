@@ -5,9 +5,8 @@
 //   partition_k   (Koshik)    one diag_search per tile boundary -> aSplit[0..numTiles]
 //   mergeLarge_k  (Alejandro) one block per tile, Q3_TILE threads, merges its slice in shared memory
 //
-// STUB (04-01 Task 2). Every mode prints TODO and exits 0. A TODO is not a PASS:
-// scripts/final_sweep.sh marks a kernel verified only when its output has PASS
-// and no FAIL, so this stub is recorded as verified=0.
+// STUB (04-01 Task 2). Each unfinished mode reports the missing deliverable
+// and exits with failure so scripts can detect it.
 //
 // File ownership, so 04-02 and 04-03 can run in parallel without merge conflicts:
 //   argv dispatch + merge stage: Alejandro. Partition stage: Koshik.
@@ -20,11 +19,6 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "cpu_ref.h"
-#include "csv_log.h"
-#include "cuda_utils.h"
-#include "data_gen.h"
-#include "merge_path.cuh"
 #include "q3_split.cuh"
 
 // ---- partition stage (Koshik) ----
@@ -72,15 +66,17 @@ int main(int argc, char** argv)
     std::printf("seed %u, Q3_TILE %d\n", seed, Q3_TILE);
     switch (mode) {
     case Mode::Verify:
-        std::printf("TODO --verify%s: mergeLarge_k not written yet (04-03)\n", quick ? " --quick" : "");
+        std::fprintf(stderr, "Q3 --verify%s (merge verification). This deliverable hasn't been implemented yet.\n",
+                     quick ? " --quick" : "");
         break;
     case Mode::PartitionOnly:
-        std::printf("TODO --partition-only: partition_k not written yet (04-02)\n");
+        std::fprintf(stderr, "Q3 --partition-only. This deliverable hasn't been implemented yet.\n");
         break;
     case Mode::Sweep:
-        std::printf("TODO --sweep (warmup %d ms%s, csv %s): not written yet (04-04)\n", warmupMs,
-                    reverse ? ", reverse" : "", csvPath ? csvPath : "none");
+        std::fprintf(stderr,
+                     "Q3 --sweep (warmup %d ms%s, csv %s). This deliverable hasn't been implemented yet.\n",
+                     warmupMs, reverse ? ", reverse" : "", csvPath ? csvPath : "none");
         break;
     }
-    return 0;
+    return EXIT_FAILURE;
 }
