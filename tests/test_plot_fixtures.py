@@ -93,6 +93,58 @@ def test_verified_zero_gives_placeholder_even_with_csv(tmp_path, capsys):
     assert "verified=0" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("contents", [
+    "",
+    "kernel,swept\nq3,1\n",
+    "kernel,verified,verified\nq3,1,1\n",
+    "kernel,verified\nq3\n",
+    'kernel,verified\nq3,"1\n',
+])
+def test_invalid_status_file_verifies_no_kernels(tmp_path, contents):
+    (tmp_path / "STATUS.csv").write_text(contents, encoding="utf-8")
+    assert plot.read_status(tmp_path) == {}
+
+
+def test_duplicate_and_invalid_status_rows_cannot_verify_a_kernel(tmp_path):
+    (tmp_path / "STATUS.csv").write_text(
+        "kernel,verified\nq1,1\nq2a,1.0\nq2b,2\nq3,1\nq3,1\n",
+        encoding="utf-8",
+    )
+    assert plot.read_status(tmp_path) == {"q1": True}
+
+
+def test_missing_status_skips_existing_timing_csv(tmp_path):
+    shutil.copyfile(FIX / "q3_fixture.csv", tmp_path / "q3.csv")
+    names = {p.name for p in plot.main([str(tmp_path)])}
+    assert names == {*(f"{k}_not_plotted.png" for k in plot.KERNELS), "summary.md"}
+    assert "| q3 | NO |" in (tmp_path / "summary.md").read_text(encoding="utf-8")
+
+
+def test_rerun_replaces_stale_figures_using_injected_status(tmp_path):
+    source = tmp_path / "results"
+    source.mkdir()
+    shutil.copyfile(FIX / "q3_fixture.csv", source / "q3.csv")
+    out = tmp_path / "figures"
+    out.mkdir()
+    unrelated = out / "notes.txt"
+    unrelated.write_text("keep this", encoding="utf-8")
+
+    plot.load_dir(source, out, status={"q3": True})
+    assert (out / "q3_stages_vs_d.png").is_file()
+    assert (out / "gbps_vs_d.png").is_file()
+
+    plot.load_dir(source, out, status={"q3": False})
+    assert (out / "q3_not_plotted.png").is_file()
+    assert not (out / "q3_stages_vs_d.png").exists()
+    assert not (out / "gbps_vs_d.png").exists()
+    assert "## Q3" not in (out / "summary.md").read_text(encoding="utf-8")
+
+    plot.load_dir(source, out, status={"q3": True})
+    assert (out / "q3_stages_vs_d.png").is_file()
+    assert not (out / "q3_not_plotted.png").exists()
+    assert unrelated.read_text(encoding="utf-8") == "keep this"
+
+
 def test_missing_kernel_csv_gives_placeholder_not_crash(tmp_path):
     d = tmp_path / "in"
     shutil.copytree(FIX / "full", d)

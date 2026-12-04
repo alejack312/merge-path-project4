@@ -13,11 +13,12 @@ repeated passes (forward, reverse, ...): the line is their median, the band is
 min..max. Passes are ordered by unix_ms when that column exists, else by row
 order (Q1 has no unix_ms).
 
-In directory mode a kernel with verified=0 in STATUS.csv, or with no CSV, is not
-plotted: its figure is a placeholder that says so. Q3 rows with correct=0 are
+Directory mode requires a valid verified=1 row in STATUS.csv and a timing CSV
+for each kernel it plots. Otherwise it writes a placeholder. Q3 rows with correct=0 are
 dropped with a warning. Library baselines (baselines.csv) are dashed grey curves.
 """
 import argparse
+import csv
 from pathlib import Path
 
 import matplotlib
@@ -204,13 +205,34 @@ def load_csv(path):
 
 
 def read_status(directory):
-    """{kernel: verified(bool)} from STATUS.csv; empty dict if the file is missing."""
+    """Read explicit verification records. Missing or invalid records confer no status."""
     p = Path(directory) / "STATUS.csv"
-    if not p.exists():
-        print(f"notice: {p} missing; every kernel with a CSV is treated as verified")
+    try:
+        with p.open(encoding="utf-8-sig", newline="") as f:
+            rows = (row for row in csv.reader(f, strict=True)
+                    if row and not row[0].lstrip().startswith("#"))
+            header = next(rows, [])
+            if not {"kernel", "verified"} <= set(header) or len(header) != len(set(header)):
+                raise ValueError("expected unique columns including kernel and verified")
+            kernel_col = header.index("kernel")
+            verified_col = header.index("verified")
+            status, seen = {}, set()
+            for row in rows:
+                if len(row) != len(header):
+                    raise ValueError("row has a different number of fields than the header")
+                kernel, verified = row[kernel_col].strip(), row[verified_col].strip()
+                if kernel not in KERNELS:
+                    continue
+                if kernel in seen or verified not in {"0", "1"}:
+                    print(f"warning: {p}: invalid or duplicate verification row for {kernel}")
+                    status.pop(kernel, None)
+                else:
+                    status[kernel] = verified == "1"
+                seen.add(kernel)
+            return status
+    except (OSError, ValueError, csv.Error) as err:
+        print(f"warning: {p}: {err}. Kernels are unverified.")
         return {}
-    st = pd.read_csv(p, comment="#")
-    return {str(r.kernel): int(r.verified) == 1 for r in st.itertuples()}
 
 
 def plot_csv(csv, out, baseline=None, kernel=None):
@@ -416,10 +438,18 @@ def write_summary(directory, out, status, frames, memcpy, gpu):
     return p
 
 
-def load_dir(directory, out):
-    """Directory mode: every kernel gets a figure or a placeholder."""
+def load_dir(directory, out, *, status):
+    """Render a fresh directory report using the caller's verification records."""
     directory = Path(directory)
-    status = read_status(directory)
+    # These are the names directory mode can generate. Clear them before
+    # rendering so a failed run cannot leave figures from an earlier run.
+    for k in KERNELS:
+        for suffix in ("time_vs_d", "ns_per_elem_vs_d", "stages_vs_d", "not_plotted"):
+            (out / f"{k}_{suffix}.png").unlink(missing_ok=True)
+    for name in ("gbps_vs_d.png", "summary.md"):
+        (out / name).unlink(missing_ok=True)
+
+    verified = {k: status.get(k) is True for k in KERNELS}
     baselines = None
     bpath = directory / "baselines.csv"
     if bpath.exists():
@@ -427,8 +457,8 @@ def load_dir(directory, out):
     paths, frames, gpu = [], {}, ""
     for k in KERNELS:
         csv = directory / f"{k}.csv"
-        if status and not status.get(k, False):
-            reason = "verified=0 in STATUS.csv" if k in status else "no STATUS.csv row"
+        if not verified[k]:
+            reason = "verified=0 in STATUS.csv" if status.get(k) is False else "no valid verification row"
             p = out / f"{k}_not_plotted.png"
             make_placeholder(k, reason, p)
             paths.append(p)
@@ -453,7 +483,7 @@ def load_dir(directory, out):
         p = out / "gbps_vs_d.png"
         make_gbps_figure(frames, memcpy, gpu, p)
         paths.append(p)
-    paths.append(write_summary(directory, out, status, frames, memcpy, gpu))
+    paths.append(write_summary(directory, out, verified, frames, memcpy, gpu))
     return paths
 
 
@@ -468,7 +498,7 @@ def main(argv=None):
     if src.is_dir():
         out = Path(a.out) if a.out else src
         out.mkdir(parents=True, exist_ok=True)
-        paths = load_dir(src, out)
+        paths = load_dir(src, out, status=read_status(src))
     else:
         out = Path(a.out) if a.out else src.parent
         out.mkdir(parents=True, exist_ok=True)
