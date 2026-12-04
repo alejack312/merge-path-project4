@@ -11,25 +11,26 @@
 
 * @param flat_buffers All pairs, back to back.
 * @param d Size of each pair (= size of each merged output)
-* @param nA Length of each A_i, where A_i is the first sorted array of the pair i.
+* @param nA Array of A lengths, one per pair.
 * @param i The pair index.
 * @param tidx Which output slot, 0 ... d-1
 * @return The value that belongs at output slot tidx of pair i.
 */
 template <typename T>
 MP_HD T merge_batch_element(
-    const T* flat_buffers, 
-    size_t d, 
-    size_t nA, 
-    size_t i, 
+    const T* flat_buffers,
+    size_t d,
+    const size_t* nA,
+    size_t i,
     size_t tidx) {
 
+    const size_t lenA = nA[i];
 
     const T* A = flat_buffers + i * d; // 1. jump to pair i; A_i is at the front
-    const T* B = A + nA; // 2. B_i is nA slots later
-    size_t nB = d - nA; // 3. B_i has the rest: d − nA
+    const T* B = A + lenA; // 2. B_i starts after A_i
+    const size_t nB = d - lenA; // 3. B_i has the remaining slots
 
-    return merge_path_element(A, nA, B, nB, tidx);
+    return merge_path_element(A, lenA, B, nB, tidx);
 }
 
 /**
