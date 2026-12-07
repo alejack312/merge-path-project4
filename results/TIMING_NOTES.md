@@ -105,3 +105,27 @@ What we read from it:
 - Q2a runs at 0.05 to 0.08 ns per element up to d = 1024. d = 513 is the slowest point (0.098 to 0.101), because each pair gets a 513-thread block, whose 17th warp holds a single thread (our unprofiled reading).
 - Q2b grows from 0.08 ns per element at d = 2 to about 0.32 at d = 1024, as expected from log2(d) merge passes.
 - Q1 is a single block, so its time (4.5 to 6.4 microseconds) is launch latency, flat in d.
+
+## 2026-12-07: Q3 against a thrust::merge baseline, after the Codex review fixes
+
+Branch `unified-koshik` at 724dbd4, same Colab T4 (sm_75, CUDA 13.0), same method (3000 ms warm-up, median of 20 launches, forward then reverse). Data: `results/unified/sweep_q3_thrust_t4.csv`. The Q3 sweep now times `thrust::merge` on the same inputs right before Koshik's kernel at each d, and checks both outputs against `std::merge`. Every row is correct.
+
+Checks run first on this commit: `make verify` passed 1013 of 1013 cases (the two new Q2a grid cases included), `make sanitize` passed 514 of 514 quick cases under memcheck, racecheck and synccheck with no errors, and `./part3` exited 0 with all six memory-placement variants now checked against the CPU reference.
+
+| d | Thrust (ns/elem) | Koshik (ns/elem) | Koshik vs Thrust |
+|---|---|---|---|
+| 2^16 | 0.322 | 0.188 | 1.7x faster |
+| 2^18 | 0.464 | 0.074 | 6.3x faster |
+| 2^20 | 0.152 | 0.061 | 2.5x faster |
+| 2^22 | 0.065 | 0.048 | 1.4x faster |
+| 2^24 | 0.048 | 0.042 | 1.13x faster |
+| 2^25 | 0.042 | 0.041 | level |
+| 2^26 | 0.040 | 0.042 | Thrust 5% faster (2% in the reverse pass) |
+| 2^28 | 0.039 | 0.039 | Thrust up to 2% faster forward, level in reverse |
+| 2^29 | 0.038 | 0.038 | level |
+
+(Forward pass shown. The reverse pass agrees within 3% except for Thrust at 2^19 and 2^21.)
+
+- Koshik's kernel clearly beats Thrust below about 32M elements, where Thrust's fixed costs dominate. From 2^25 up both reach about 0.038 to 0.041 ns per element (about 195 to 210 GB/s counting read and write, against the T4's 320 GB/s peak), and the difference stays within 5%. At large d, both are bound by memory bandwidth.
+- In this run the forward and reverse passes of Koshik's kernel agree within about 3% at every size. The up-to-18% reverse slowdown recorded in the previous entry did not reappear. The only change in the procedure is the Thrust run just before each Q3 measurement, so the earlier gap looks like a run-to-run effect, not a property of the kernel. We have not tested this further.
+- Koshik's kernel is also slightly faster here than in the previous sweep at large d (0.039 against 0.042 ns per element at 2^28). The kernel did not change, so we treat about 5% as the run-to-run spread on this Colab T4.
