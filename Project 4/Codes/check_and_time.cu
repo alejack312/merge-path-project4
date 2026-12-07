@@ -334,7 +334,7 @@ static std::vector<size_t> largeDs() {
 static int runSweep(const std::string& q, size_t N, bool reverse, int warmupMs, const char* csv, unsigned seed) {
     std::mt19937 rng(seed);
     std::vector<size_t> ds = (q == "q3") ? largeDs() : smallDs();
-    if (q == "q1") N = 1;
+    if (q == "q1" || q == "q3") N = 1;  // one array pair; --n only applies to the batched q2a/q2b
     if (reverse) std::reverse(ds.begin(), ds.end());
     FILE* f = openCsv(csv);
     bool allOk = true;
