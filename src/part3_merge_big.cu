@@ -484,10 +484,19 @@ bool runMemoryPlacementStudy(int bestP, FILE* csv) {
 
     bool allPassed = true;
 
+    // Every check below starts from an output filled with 0xFF bytes (a NaN, outside the
+    // key range), so a missed write cannot pass by reusing an earlier variant's result.
+    // The fills happen outside the timed loops.
+
     // 1. Two-Stage in GPU VRAM (kernel only)
+    testCUDA(cudaMemset(dM, 0xFF, (size_t)n * sizeof(float)));
     partitionBig_k<float><<<partBlocks, 128>>>(dA, lenA, dB, lenB, dAdiag, dBdiag, bestP, chunkSize);
     mergeBig_k<float, 256, 5><<<bestP, 256>>>(dA, dB, dM, dAdiag, dBdiag);
+    testCUDA(cudaGetLastError());
     testCUDA(cudaDeviceSynchronize());
+    testCUDA(cudaMemcpy(hM_page, dM, (size_t)n * sizeof(float), cudaMemcpyDeviceToHost));
+    bool ok_vram2 = (memcmp(hM_page, hRef.data(), (size_t)n * sizeof(float)) == 0);
+    allPassed &= ok_vram2;
 
     auto t0 = WallClock::now();
     for (int it = 0; it < ITERS; ++it) {
@@ -496,11 +505,13 @@ bool runMemoryPlacementStudy(int bestP, FILE* csv) {
     }
     testCUDA(cudaDeviceSynchronize());
     double ms_vram_2stg = elapsedWallMs(t0, WallClock::now()) / ITERS;
-    printf("%-46s | %10.3f | %10.2f | PASS\n", "1. Two-Stage Merge (GPU VRAM, kernel only)",
-           ms_vram_2stg, bytes2x / (ms_vram_2stg * 1e6));
+    printf("%-46s | %10.3f | %10.2f | %s\n", "1. Two-Stage Merge (GPU VRAM, kernel only)",
+           ms_vram_2stg, bytes2x / (ms_vram_2stg * 1e6), ok_vram2 ? "PASS" : "FAIL");
     fprintf(csv, "twostage_vram_kernel,%.4f,%.2f\n", ms_vram_2stg, bytes2x / (ms_vram_2stg * 1e6));
 
     // 2. Two-Stage End-to-End (Pageable H2D + Kernel + D2H)
+    testCUDA(cudaMemset(dM, 0xFF, (size_t)n * sizeof(float)));
+    memset(hM_page, 0xFF, (size_t)n * sizeof(float));
     t0 = WallClock::now();
     for (int it = 0; it < ITERS; ++it) {
         testCUDA(cudaMemcpy(dA, hA_page, (size_t)lenA * sizeof(float), cudaMemcpyHostToDevice));
@@ -518,6 +529,8 @@ bool runMemoryPlacementStudy(int bestP, FILE* csv) {
     fprintf(csv, "twostage_pageable_e2e,%.4f,%.2f\n", ms_page_e2e, bytes2x / (ms_page_e2e * 1e6));
 
     // 3. Two-Stage End-to-End (Pinned H2D + Kernel + D2H)
+    testCUDA(cudaMemset(dM, 0xFF, (size_t)n * sizeof(float)));
+    memset(hM_pin, 0xFF, (size_t)n * sizeof(float));
     t0 = WallClock::now();
     for (int it = 0; it < ITERS; ++it) {
         testCUDA(cudaMemcpy(dA, hA_pin, (size_t)lenA * sizeof(float), cudaMemcpyHostToDevice));
@@ -535,7 +548,7 @@ bool runMemoryPlacementStudy(int bestP, FILE* csv) {
     fprintf(csv, "twostage_pinned_e2e,%.4f,%.2f\n", ms_pin_e2e, bytes2x / (ms_pin_e2e * 1e6));
 
     // 4. Two-Stage on Mapped Zero-Copy (coalesced single-pass over PCIe)
-    memset(hM_pin, 0, (size_t)n * sizeof(float));
+    memset(hM_pin, 0xFF, (size_t)n * sizeof(float));
     t0 = WallClock::now();
     for (int it = 0; it < ITERS; ++it) {
         partitionBig_k<float><<<partBlocks, 128>>>(dA_map, lenA, dB_map, lenB, dAdiag, dBdiag, bestP, chunkSize);
@@ -550,20 +563,25 @@ bool runMemoryPlacementStudy(int bestP, FILE* csv) {
     fprintf(csv, "twostage_mapped,%.4f,%.2f\n", ms_map_2stg, bytes2x / (ms_map_2stg * 1e6));
 
     // 5. Naive Merge in GPU VRAM (kernel only)
+    testCUDA(cudaMemset(dM, 0xFF, (size_t)n * sizeof(float)));
     mergeBigNaive_k<float><<<naiveBlocks, 256>>>(dA, lenA, dB, lenB, dM);
+    testCUDA(cudaGetLastError());
     testCUDA(cudaDeviceSynchronize());
+    testCUDA(cudaMemcpy(hM_page, dM, (size_t)n * sizeof(float), cudaMemcpyDeviceToHost));
+    bool ok_vramN = (memcmp(hM_page, hRef.data(), (size_t)n * sizeof(float)) == 0);
+    allPassed &= ok_vramN;
     t0 = WallClock::now();
     for (int it = 0; it < ITERS; ++it) {
         mergeBigNaive_k<float><<<naiveBlocks, 256>>>(dA, lenA, dB, lenB, dM);
     }
     testCUDA(cudaDeviceSynchronize());
     double ms_vram_naive = elapsedWallMs(t0, WallClock::now()) / ITERS;
-    printf("%-46s | %10.3f | %10.2f | PASS\n", "5. Naive Merge (GPU VRAM, kernel only)",
-           ms_vram_naive, bytes2x / (ms_vram_naive * 1e6));
+    printf("%-46s | %10.3f | %10.2f | %s\n", "5. Naive Merge (GPU VRAM, kernel only)",
+           ms_vram_naive, bytes2x / (ms_vram_naive * 1e6), ok_vramN ? "PASS" : "FAIL");
     fprintf(csv, "naive_vram_kernel,%.4f,%.2f\n", ms_vram_naive, bytes2x / (ms_vram_naive * 1e6));
 
     // 6. Naive Merge on Mapped Zero-Copy (uncoalesced probes cross PCIe directly)
-    memset(hM_pin, 0, (size_t)n * sizeof(float));
+    memset(hM_pin, 0xFF, (size_t)n * sizeof(float));
     t0 = WallClock::now();
     mergeBigNaive_k<float><<<naiveBlocks, 256>>>(dA_map, lenA, dB_map, lenB, dM_map);
     testCUDA(cudaDeviceSynchronize());

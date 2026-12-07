@@ -33,6 +33,10 @@ int chooseBatchBlockSize(int d) {
 // Part 2a Kernel: Batched Merge of N pairs (A_i, B_i) with |A_i| + |B_i| = d <= 1024
 // Launch: mergeSmallBatch_k<<<numBlocks, threadsPerBlock, smemBytes>>>(...)
 // where threadsPerBlock is a multiple of d (<= 1024).
+// Input contract: every pair in the batch has the same split, |A_i| = lenA and
+// |B_i| = lenB for all i. A is laid out as N blocks of lenA keys and B as N
+// blocks of lenB keys. Batches whose pairs split d differently are not supported.
+// The grid must cover all pairs: numBlocks >= ceil(N / (threadsPerBlock / d)).
 // ---------------------------------------------------------------------------
 template <typename T>
 __global__ void mergeSmallBatch_k(

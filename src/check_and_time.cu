@@ -63,9 +63,13 @@ static T* toDevice(const std::vector<T>& h) {
     return d;
 }
 
+// Every device buffer starts filled with kSentinel (-1, all bytes 0xFF). Test keys are
+// never negative, so an output slot the kernel failed to write cannot match the reference.
+static const int kSentinel = -1;
 static int* deviceBuffer(size_t n) {
     int* d = nullptr;
     testCUDA(cudaMalloc(&d, std::max<size_t>(1, n) * sizeof(int)));
+    testCUDA(cudaMemset(d, 0xFF, std::max<size_t>(1, n) * sizeof(int)));
     return d;
 }
 
@@ -188,6 +192,44 @@ static void verifyQ2a(bool quick, std::mt19937& rng) {
     }
 }
 
+// Grid coverage, launched with an explicit grid instead of batchGrid(). N = 1001 pairs of
+// d = 16 at 512 threads per block is 32 pairs per block, so 32 blocks is the minimum
+// covering grid and must merge every pair. 31 blocks must leave exactly the last
+// 1001 - 31 * 32 = 9 pairs untouched (still kSentinel), which shows the check can fail.
+static void verifyQ2aGrid(std::mt19937& rng) {
+    const int d = 16, lenA = 8, lenB = 8, N = 1001, tpb = 512, ppb = tpb / d;
+    std::vector<int> A, B;
+    makePairs(A, B, N, lenA, lenB, WIDE, rng);
+    std::vector<int> ref((size_t)N * d);
+    for (int i = 0; i < N; ++i)
+        std::merge(A.begin() + (size_t)i * lenA, A.begin() + (size_t)(i + 1) * lenA,
+                   B.begin() + (size_t)i * lenB, B.begin() + (size_t)(i + 1) * lenB,
+                   ref.begin() + (size_t)i * d);
+    int *dA = toDevice(A), *dB = toDevice(B);
+    for (int blocks : {32, 31}) {
+        int* dM = deviceBuffer(ref.size());
+        mergeSmallBatch_k<int><<<blocks, tpb, (size_t)tpb * sizeof(int)>>>(dA, lenA, dB, lenB, dM, d, N);
+        testCUDA(cudaGetLastError());
+        const std::vector<int> got = toHost(dM, ref.size());
+        char what[96];
+        if (blocks == 32) {
+            snprintf(what, sizeof what, "q2a grid d=%d N=%d blocks=%d (minimum covering)", d, N, blocks);
+            record(sameAs(got, ref, what));
+        } else {
+            const size_t covered = (size_t)blocks * ppb * d;
+            const bool headOk = std::equal(got.begin(), got.begin() + covered, ref.begin());
+            const bool tailUntouched = std::all_of(got.begin() + covered, got.end(),
+                                                   [](int x) { return x == kSentinel; });
+            if (!(headOk && tailUntouched))
+                printf("FAIL q2a grid d=%d N=%d blocks=%d: covered pairs ok=%d, uncovered pairs untouched=%d\n",
+                       d, N, blocks, (int)headOk, (int)tailUntouched);
+            record(headOk && tailUntouched);
+        }
+        testCUDA(cudaFree(dM));
+    }
+    testCUDA(cudaFree(dA)); testCUDA(cudaFree(dB));
+}
+
 static void verifyQ2b(bool quick, std::mt19937& rng) {
     const std::vector<int> ds = quick ? std::vector<int>{1, 3, 17, 513, 1024}
                                       : std::vector<int>{1, 2, 3, 16, 17, 100, 511, 512, 513, 1000, 1024};
@@ -250,6 +292,7 @@ static int runVerify(bool quick, unsigned seed) {
     std::mt19937 rng(seed);
     verifyQ1(rng);
     verifyQ2a(quick, rng);
+    verifyQ2aGrid(rng);
     verifyQ2b(quick, rng);
     verifyQ3(quick, rng);
     testCUDA(cudaDeviceSynchronize());
@@ -393,13 +436,13 @@ static int runSweep(const std::string& q, size_t N, bool reverse, int warmupMs, 
                 testCUDA(cudaFree(dAd)); testCUDA(cudaFree(dBd));
 
                 // Baseline: thrust::merge on the same inputs, timed the same way (warm-up, median of 20).
-                // The output buffer is cleared first, so a stale Merge Path result cannot pass the check.
+                // The output buffer is refilled with kSentinel first, so a stale Merge Path result cannot pass the check.
                 auto thrustMerge = [&] {
                     thrust::merge(thrust::device_ptr<int>(dA), thrust::device_ptr<int>(dA) + lenA,
                                   thrust::device_ptr<int>(dB), thrust::device_ptr<int>(dB) + lenB,
                                   thrust::device_ptr<int>(dM));
                 };
-                testCUDA(cudaMemset(dM, 0, d * sizeof(int)));
+                testCUDA(cudaMemset(dM, 0xFF, d * sizeof(int)));
                 thrustMerge();
                 testCUDA(cudaDeviceSynchronize());
                 const bool okThrust = sameAs(toHost(dM, d), ref, "q3 thrust sweep");
