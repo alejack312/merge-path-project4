@@ -1,0 +1,198 @@
+== GPU
+name, compute_cap, driver_version
+NVIDIA L4, 8.9, 580.82.07
+Cuda compilation tools, release 13.0, V13.0.88
+Build cuda_13.0.r13.0/compiler.36424714_0
+commit 9604073 on main
+== build
+nvcc -O3 -arch=sm_89 part1_merge_small.cu -o part1
+nvcc -O3 -arch=sm_89 part2_batch_merge_sort.cu -o part2
+nvcc -O3 -arch=sm_89 part3_merge_big.cu -o part3
+nvcc -O3 -arch=sm_89 -std=c++17 -lineinfo check_and_time.cu -o check_and_time
+== verify
+GPU: NVIDIA L4 (sm_89)
+largest-d: free 22367 MiB, d = 536870912
+PASS: 1013 of 1013 cases passed (seed 20261207)
+== sanitize
+PASS: 514 of 514 cases passed (seed 20261207, quick)
+========= ERROR SUMMARY: 0 errors
+PASS: 514 of 514 cases passed (seed 20261207, quick)
+========= RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)
+PASS: 514 of 514 cases passed (seed 20261207, quick)
+========= ERROR SUMMARY: 0 errors
+== part3
+  20000000 |    112.75 |    1.1615 |   0.0190 |   0.6799 |    0.6990 |    0.7435 |  228.90 |    1.06x | PASS
+  40000000 |    218.03 |    2.4878 |   0.0205 |   1.3436 |    1.3641 |    1.4799 |  234.59 |    1.08x | PASS
+  60000000 |    307.53 |    4.2904 |   0.0213 |   1.9527 |    1.9740 |    2.2212 |  243.17 |    1.13x | PASS
+  80000000 |    383.43 |    6.1299 |   0.0222 |   2.6414 |    2.6636 |    2.9918 |  240.27 |    1.12x | PASS
+ 100000000 |    453.02 |    8.7755 |   0.0234 |   3.3011 |    3.3245 |    3.7034 |  240.64 |    1.11x | PASS
+1. Two-Stage Merge (GPU VRAM, kernel only)     |      0.716 |     223.58 | PASS
+2. Two-Stage Merge (Pageable H2D+Krn+D2H)      |     34.442 |       4.65 | PASS
+3. Two-Stage Merge (Pinned H2D+Krn+D2H)        |     13.227 |      12.10 | PASS
+4. Two-Stage Merge (Mapped Zero-Copy)          |     11.255 |      14.22 | PASS
+5. Naive Merge (GPU VRAM, kernel only)         |      1.163 |     137.62 | PASS
+6. Naive Merge (Mapped Zero-Copy — CAUTION)  |    132.885 |       1.20 | PASS
+Part 3 Status: ALL TESTS PASSED
+== sweeps
+GPU: NVIDIA L4 (sm_89)
+q1 d=2 N=1 median 0.0051 ms, 2559.9999 ns/elem
+q1 d=4 N=1 median 0.0051 ms, 1280.0000 ns/elem
+q1 d=8 N=1 median 0.0051 ms, 640.0000 ns/elem
+q1 d=16 N=1 median 0.0051 ms, 320.0000 ns/elem
+q1 d=32 N=1 median 0.0051 ms, 160.0000 ns/elem
+q1 d=64 N=1 median 0.0051 ms, 80.0000 ns/elem
+q1 d=100 N=1 median 0.0051 ms, 51.2000 ns/elem
+q1 d=128 N=1 median 0.0051 ms, 40.0000 ns/elem
+q1 d=256 N=1 median 0.0051 ms, 20.0000 ns/elem
+q1 d=512 N=1 median 0.0056 ms, 10.9687 ns/elem
+q1 d=513 N=1 median 0.0051 ms, 9.9805 ns/elem
+q1 d=768 N=1 median 0.0051 ms, 6.6667 ns/elem
+q1 d=1000 N=1 median 0.0056 ms, 5.6000 ns/elem
+q1 d=1024 N=1 median 0.0056 ms, 5.4844 ns/elem
+GPU: NVIDIA L4 (sm_89)
+q1 d=1024 N=1 median 0.0051 ms, 5.0000 ns/elem
+q1 d=1000 N=1 median 0.0061 ms, 6.1440 ns/elem
+q1 d=768 N=1 median 0.0051 ms, 6.6667 ns/elem
+q1 d=513 N=1 median 0.0051 ms, 9.9805 ns/elem
+q1 d=512 N=1 median 0.0051 ms, 10.0000 ns/elem
+q1 d=256 N=1 median 0.0051 ms, 20.0000 ns/elem
+q1 d=128 N=1 median 0.0051 ms, 40.0000 ns/elem
+q1 d=100 N=1 median 0.0051 ms, 51.2000 ns/elem
+q1 d=64 N=1 median 0.0051 ms, 80.0000 ns/elem
+q1 d=32 N=1 median 0.0051 ms, 160.0000 ns/elem
+q1 d=16 N=1 median 0.0051 ms, 320.0000 ns/elem
+q1 d=8 N=1 median 0.0051 ms, 640.0000 ns/elem
+q1 d=4 N=1 median 0.0051 ms, 1280.0000 ns/elem
+q1 d=2 N=1 median 0.0051 ms, 2559.9999 ns/elem
+GPU: NVIDIA L4 (sm_89)
+q2a d=2 N=50000 median 0.0061 ms, 0.0614 ns/elem
+q2a d=4 N=50000 median 0.0072 ms, 0.0360 ns/elem
+q2a d=8 N=50000 median 0.0113 ms, 0.0282 ns/elem
+q2a d=16 N=50000 median 0.0189 ms, 0.0237 ns/elem
+q2a d=32 N=50000 median 0.0358 ms, 0.0224 ns/elem
+q2a d=64 N=50000 median 0.0686 ms, 0.0214 ns/elem
+q2a d=100 N=50000 median 0.1137 ms, 0.0227 ns/elem
+q2a d=128 N=50000 median 0.1920 ms, 0.0300 ns/elem
+q2a d=256 N=50000 median 0.4557 ms, 0.0356 ns/elem
+q2a d=512 N=50000 median 0.9288 ms, 0.0363 ns/elem
+q2a d=513 N=50000 median 1.0742 ms, 0.0419 ns/elem
+q2a d=768 N=50000 median 1.4531 ms, 0.0378 ns/elem
+q2a d=1000 N=50000 median 2.3142 ms, 0.0463 ns/elem
+q2a d=1024 N=50000 median 2.2825 ms, 0.0446 ns/elem
+GPU: NVIDIA L4 (sm_89)
+q2a d=1024 N=50000 median 2.2815 ms, 0.0446 ns/elem
+q2a d=1000 N=50000 median 2.3112 ms, 0.0462 ns/elem
+q2a d=768 N=50000 median 1.4536 ms, 0.0379 ns/elem
+q2a d=513 N=50000 median 1.0701 ms, 0.0417 ns/elem
+q2a d=512 N=50000 median 0.9308 ms, 0.0364 ns/elem
+q2a d=256 N=50000 median 0.4577 ms, 0.0358 ns/elem
+q2a d=128 N=50000 median 0.1833 ms, 0.0286 ns/elem
+q2a d=100 N=50000 median 0.1126 ms, 0.0225 ns/elem
+q2a d=64 N=50000 median 0.0686 ms, 0.0214 ns/elem
+q2a d=32 N=50000 median 0.0358 ms, 0.0224 ns/elem
+q2a d=16 N=50000 median 0.0195 ms, 0.0243 ns/elem
+q2a d=8 N=50000 median 0.0117 ms, 0.0294 ns/elem
+q2a d=4 N=50000 median 0.0082 ms, 0.0410 ns/elem
+q2a d=2 N=50000 median 0.0061 ms, 0.0614 ns/elem
+GPU: NVIDIA L4 (sm_89)
+q2b d=2 N=50000 median 0.0066 ms, 0.0664 ns/elem
+q2b d=4 N=50000 median 0.0092 ms, 0.0461 ns/elem
+q2b d=8 N=50000 median 0.0184 ms, 0.0461 ns/elem
+q2b d=16 N=50000 median 0.0399 ms, 0.0499 ns/elem
+q2b d=32 N=50000 median 0.0932 ms, 0.0582 ns/elem
+q2b d=64 N=50000 median 0.2212 ms, 0.0691 ns/elem
+q2b d=100 N=50000 median 0.4116 ms, 0.0823 ns/elem
+q2b d=128 N=50000 median 0.5632 ms, 0.0880 ns/elem
+q2b d=256 N=50000 median 1.4029 ms, 0.1096 ns/elem
+q2b d=512 N=50000 median 3.2399 ms, 0.1266 ns/elem
+q2b d=513 N=50000 median 3.6920 ms, 0.1439 ns/elem
+q2b d=768 N=50000 median 5.3279 ms, 0.1387 ns/elem
+q2b d=1000 N=50000 median 8.1423 ms, 0.1628 ns/elem
+q2b d=1024 N=50000 median 8.1802 ms, 0.1598 ns/elem
+GPU: NVIDIA L4 (sm_89)
+q2b d=1024 N=50000 median 8.1818 ms, 0.1598 ns/elem
+q2b d=1000 N=50000 median 8.2545 ms, 0.1651 ns/elem
+q2b d=768 N=50000 median 5.3862 ms, 0.1403 ns/elem
+q2b d=513 N=50000 median 3.8011 ms, 0.1482 ns/elem
+q2b d=512 N=50000 median 3.2768 ms, 0.1280 ns/elem
+q2b d=256 N=50000 median 1.4182 ms, 0.1108 ns/elem
+q2b d=128 N=50000 median 0.5745 ms, 0.0898 ns/elem
+q2b d=100 N=50000 median 0.4198 ms, 0.0840 ns/elem
+q2b d=64 N=50000 median 0.2284 ms, 0.0714 ns/elem
+q2b d=32 N=50000 median 0.0942 ms, 0.0589 ns/elem
+q2b d=16 N=50000 median 0.0410 ms, 0.0512 ns/elem
+q2b d=8 N=50000 median 0.0184 ms, 0.0461 ns/elem
+q2b d=4 N=50000 median 0.0102 ms, 0.0510 ns/elem
+q2b d=2 N=50000 median 0.0072 ms, 0.0715 ns/elem
+GPU: NVIDIA L4 (sm_89)
+q3_thrust d=65536 N=1 median 0.0215 ms, 0.3281 ns/elem
+q3 d=65536 N=1 median 0.0113 ms, 0.1719 ns/elem
+q3_thrust d=131072 N=1 median 0.0225 ms, 0.1718 ns/elem
+q3 d=131072 N=1 median 0.0123 ms, 0.0938 ns/elem
+q3_thrust d=262144 N=1 median 0.1126 ms, 0.4296 ns/elem
+q3 d=262144 N=1 median 0.0123 ms, 0.0469 ns/elem
+q3_thrust d=524288 N=1 median 0.1132 ms, 0.2158 ns/elem
+q3 d=524288 N=1 median 0.0158 ms, 0.0302 ns/elem
+q3_thrust d=1048576 N=1 median 0.1167 ms, 0.1113 ns/elem
+q3 d=1048576 N=1 median 0.0236 ms, 0.0225 ns/elem
+q3_thrust d=2097152 N=1 median 0.1270 ms, 0.0605 ns/elem
+q3 d=2097152 N=1 median 0.0379 ms, 0.0181 ns/elem
+q3_thrust d=4194304 N=1 median 0.1393 ms, 0.0332 ns/elem
+q3 d=4194304 N=1 median 0.0655 ms, 0.0156 ns/elem
+q3_thrust d=8388608 N=1 median 0.3794 ms, 0.0452 ns/elem
+q3 d=8388608 N=1 median 0.2888 ms, 0.0344 ns/elem
+q3_thrust d=10000000 N=1 median 0.4582 ms, 0.0458 ns/elem
+q3 d=10000000 N=1 median 0.3625 ms, 0.0362 ns/elem
+q3_thrust d=16777216 N=1 median 0.7153 ms, 0.0426 ns/elem
+q3 d=16777216 N=1 median 0.5960 ms, 0.0355 ns/elem
+q3_thrust d=33554432 N=1 median 1.3348 ms, 0.0398 ns/elem
+q3 d=33554432 N=1 median 1.1704 ms, 0.0349 ns/elem
+q3_thrust d=67108864 N=1 median 2.5672 ms, 0.0383 ns/elem
+q3 d=67108864 N=1 median 2.3183 ms, 0.0345 ns/elem
+q3_thrust d=100000000 N=1 median 3.8026 ms, 0.0380 ns/elem
+q3 d=100000000 N=1 median 3.4442 ms, 0.0344 ns/elem
+q3_thrust d=134217728 N=1 median 5.0964 ms, 0.0380 ns/elem
+q3 d=134217728 N=1 median 4.6387 ms, 0.0346 ns/elem
+q3_thrust d=268435456 N=1 median 10.1371 ms, 0.0378 ns/elem
+q3 d=268435456 N=1 median 9.2897 ms, 0.0346 ns/elem
+q3_thrust d=536870912 N=1 median 20.1907 ms, 0.0376 ns/elem
+q3 d=536870912 N=1 median 18.4248 ms, 0.0343 ns/elem
+GPU: NVIDIA L4 (sm_89)
+q3_thrust d=536870912 N=1 median 20.1871 ms, 0.0376 ns/elem
+q3 d=536870912 N=1 median 18.3977 ms, 0.0343 ns/elem
+q3_thrust d=268435456 N=1 median 10.0972 ms, 0.0376 ns/elem
+q3 d=268435456 N=1 median 9.2488 ms, 0.0345 ns/elem
+q3_thrust d=134217728 N=1 median 5.1062 ms, 0.0380 ns/elem
+q3 d=134217728 N=1 median 4.6372 ms, 0.0345 ns/elem
+q3_thrust d=100000000 N=1 median 3.8175 ms, 0.0382 ns/elem
+q3 d=100000000 N=1 median 3.4652 ms, 0.0347 ns/elem
+q3_thrust d=67108864 N=1 median 2.5784 ms, 0.0384 ns/elem
+q3 d=67108864 N=1 median 2.3219 ms, 0.0346 ns/elem
+q3_thrust d=33554432 N=1 median 1.3384 ms, 0.0399 ns/elem
+q3 d=33554432 N=1 median 1.1720 ms, 0.0349 ns/elem
+q3_thrust d=16777216 N=1 median 0.7163 ms, 0.0427 ns/elem
+q3 d=16777216 N=1 median 0.5990 ms, 0.0357 ns/elem
+q3_thrust d=10000000 N=1 median 0.4598 ms, 0.0460 ns/elem
+q3 d=10000000 N=1 median 0.3625 ms, 0.0362 ns/elem
+q3_thrust d=8388608 N=1 median 0.3830 ms, 0.0457 ns/elem
+q3 d=8388608 N=1 median 0.2898 ms, 0.0345 ns/elem
+q3_thrust d=4194304 N=1 median 0.1403 ms, 0.0335 ns/elem
+q3 d=4194304 N=1 median 0.0655 ms, 0.0156 ns/elem
+q3_thrust d=2097152 N=1 median 0.1260 ms, 0.0601 ns/elem
+q3 d=2097152 N=1 median 0.0389 ms, 0.0186 ns/elem
+q3_thrust d=1048576 N=1 median 0.1198 ms, 0.1143 ns/elem
+q3 d=1048576 N=1 median 0.0246 ms, 0.0234 ns/elem
+q3_thrust d=524288 N=1 median 0.1137 ms, 0.2168 ns/elem
+q3 d=524288 N=1 median 0.0164 ms, 0.0312 ns/elem
+q3_thrust d=262144 N=1 median 0.1126 ms, 0.4297 ns/elem
+q3 d=262144 N=1 median 0.0123 ms, 0.0469 ns/elem
+q3_thrust d=131072 N=1 median 0.0215 ms, 0.1643 ns/elem
+q3 d=131072 N=1 median 0.0123 ms, 0.0936 ns/elem
+q3_thrust d=65536 N=1 median 0.0215 ms, 0.3281 ns/elem
+q3 d=65536 N=1 median 0.0113 ms, 0.1719 ns/elem
+== plots
+wrote /content/merge-path-project4/results/figures/l4/q1_time_vs_d.png
+wrote /content/merge-path-project4/results/figures/l4/q2_ns_per_elem_vs_d.png
+wrote /content/merge-path-project4/results/figures/l4/q3_time_vs_d.png
+wrote /content/merge-path-project4/results/figures/l4/q3_bandwidth_vs_d.png
+== done: commit results/l4/ and results/figures/l4/
