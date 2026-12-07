@@ -1,0 +1,3 @@
+- Go through Guide pdf and understand everything
+- Clean codes from useless comments
+- Slides for presentation
