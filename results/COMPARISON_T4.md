@@ -1,6 +1,6 @@
 # Comparing the two codebases on one GPU (2026-12-07)
 
-The team ended up with two implementations of Q2a and Q3. Ours lives in `src/` (branch `q3-merge-kernel`). Koshik's lives in `Project 4/Codes/` (commit b906786 on `main`). His numbers were measured on an L4, and ours were measured on a T4. To compare them fairly, we built both on the same Colab T4 and ran them back to back in one session.
+The team ended up with two implementations of Q2a and Q3. Ours lives in `src/` (branch `q3-merge-kernel`). Koshik's lives in `Project 4/Codes/` (commit b906786 on `main`), which is `src/` on branch `unified-koshik`. His numbers were measured on an L4, and ours were measured on a T4. To compare them fairly, we built both on the same Colab T4 and ran them back to back in one session.
 
 ## Setup
 

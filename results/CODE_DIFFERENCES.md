@@ -1,6 +1,6 @@
 # How Koshik's code differs from ours
 
-This note compares Koshik's implementation (`Project 4/Codes/`, now the single codebase on branch `unified-koshik`) with our earlier one (`src/` on branch `q3-merge-kernel`). It covers what each kernel does differently, what we think explains his speedups, and what his own test harness did not check. The timings it refers to are in `results/COMPARISON_T4.md` and `results/unified/`.
+This note compares Koshik's implementation (`src/`, formerly `Project 4/Codes/`, now the single codebase on branch `unified-koshik`) with our earlier one (`src/` on branch `q3-merge-kernel`). It covers what each kernel does differently, what we think explains his speedups, and what his own test harness did not check. The timings it refers to are in `results/COMPARISON_T4.md` and `results/unified/`.
 
 Where a statement explains a speedup, it is our reading of the code. We have not profiled either kernel, so those explanations are unverified.
 

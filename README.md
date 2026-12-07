@@ -5,11 +5,11 @@ Team: Koshik Seeburrun, Alejandro Jackson. Sorbonne Universite, UM5IN952.
 
 ## Where the code is
 
-All code lives in `Project 4/Codes/`. Its README (`Project 4/README.md`) describes the kernels and the experiments. This branch keeps one codebase. We kept Koshik's kernels, because on the same T4 they were faster than our earlier `src/` versions (see `results/COMPARISON_T4.md`), and we added our verification and timing method on top of them as `check_and_time.cu`.
+All code lives in `src/`. Koshik's README (`docs/README.md`) describes the kernels and the experiments. This branch keeps one codebase. We kept Koshik's kernels, because on the same T4 they were faster than our earlier kernels (see `results/COMPARISON_T4.md`), and we added our verification and timing method on top of them as `check_and_time.cu`.
 
 ## Build, check and time
 
-Run these in `Project 4/Codes/` on a GPU host. Pick `ARCH` from `nvidia-smi --query-gpu=name,compute_cap --format=csv` (compute capability 7.5 becomes `sm_75`).
+Run these in `src/` on a GPU host. Pick `ARCH` from `nvidia-smi --query-gpu=name,compute_cap --format=csv` (compute capability 7.5 becomes `sm_75`).
 
 ```bash
 make ARCH=sm_75 part1 part2 part3   # Koshik's experiments, unchanged
@@ -25,6 +25,6 @@ make ARCH=sm_75 sweep               # warm-up + median-of-20 timing, into sweep_
 
 ## History
 
-Our earlier kernels (`src/`, `common/`, their tests and Makefiles) were removed on this branch and remain in git history on `main` and `q3-merge-kernel`. Their measurements stay in `results/`, with notes in `results/TIMING_NOTES.md`.
+Our earlier kernels (the old `src/` and `common/`, their tests and Makefiles) were removed on this branch and remain in git history on `main` and `q3-merge-kernel`. On this branch, `src/` holds Koshik's code, `figures/` his figures, and `docs/` his README and the project brief. Their measurements stay in `results/`, with notes in `results/TIMING_NOTES.md`.
 
 Never paste credentials, tokens or host passwords into this file or into any output you commit.
