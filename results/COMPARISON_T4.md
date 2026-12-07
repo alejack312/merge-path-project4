@@ -25,7 +25,22 @@ Int keys. His time includes partition plus merge. Ours is the merge stage only, 
 | 60M vs 2^26 | 0.044 | 0.081 | about 1.8x |
 | 100M vs 2^28 | 0.042 | 0.080 | about 1.9x |
 
-His best throughput is about 190 GB/s, and ours is about 99 GB/s. Because of his noise, the steady gap is somewhere between 1.15x and 1.9x. We cannot narrow that down without rerunning his kernel under our warm-up protocol.
+His best throughput is about 190 GB/s, and ours is about 99 GB/s. Because of his noise, his own run puts the steady gap somewhere between 1.15x and 1.9x.
+
+### Update: his Q3 under our warm-up protocol
+
+We then reran his kernel (partition plus merge) under our protocol in the unified harness, on a Colab T4 on 2026-12-07 (branch `unified-koshik`, `results/unified/sweep_q3_t4.csv`, 3000 ms warm-up, median of 20 launches, forward then reverse pass). Every row was verified correct.
+
+| d | His, warm, forward (ns/elem) | His, warm, reverse (ns/elem) | Ours (ns/elem) | His speedup |
+|---|---|---|---|---|
+| 2^22 | 0.048 | 0.054 | 0.082 | about 1.7x |
+| 2^24 | 0.044 | 0.052 | 0.082 | about 1.6x to 1.9x |
+| 2^25 | 0.044 | 0.048 | 0.082 | about 1.7x to 1.9x |
+| 2^26 | 0.043 | 0.046 | 0.081 | about 1.8x to 1.9x |
+| 2^28 | 0.042 | 0.042 | 0.080 | about 1.9x |
+| 2^29 | 0.044 | 0.041 | not measured | |
+
+The dip to about 110 GB/s in his own run does not appear under warm-up, so it came from his timing method rather than from the kernel. His kernel settles at 0.042 to 0.044 ns per element (about 180 to 190 GB/s) from 2^24 upward in the forward pass. The steady gap is therefore about 1.9x. The reverse pass is up to 18% slower between 2^23 and 2^26, which we cannot yet explain, and even there his kernel stays at least 1.6x faster than ours.
 
 Other observations from his run:
 - `thrust::merge` beats his two-stage merge from 10M upward (0.70 to 0.90 of his time). Expect a question about this.
@@ -54,7 +69,7 @@ Correction, made after reading his source: his Q2a kernel uses the same algorith
 ## What each codebase has that the other does not
 
 His:
-- About 2 times faster on Q2a, and 1.15 to 1.9 times faster on Q3, on the same GPU. (Q2a uses the same algorithm with a smaller block size. Q3 uses a sliding window with 5 outputs per thread.)
+- About 2 times faster on Q2a, and about 1.9 times faster on Q3 once both are warmed up, on the same GPU. (Q2a uses the same algorithm with a smaller block size. Q3 uses a sliding window with 5 outputs per thread.)
 - A complete Q1 and Q2b, plus Thrust baselines, a naive-kernel comparison, and a memory-placement study.
 
 Ours:
