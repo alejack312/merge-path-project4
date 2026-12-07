@@ -94,3 +94,14 @@ Observed shape (warm data, for the slides; the explanations below are not verifi
 - **Noise:** the forward and reverse medians agree within 0.5% for every d from 2^24 to 2^28, where each launch lasts 1.4 to 21.6 ms. Between 2^19 and 2^23 they agree within 6%, the largest gap being 5.9% at 2^19 (0.0406 ms forward, 0.0430 ms reverse). Read differences below about 6% as noise for d under 2^24, and below about 1% above it.
 - **Incident:** the cell that ran the sweep ended with `pkill -f lms` to stop the clock logger, and that pattern also matched the cell's own shell, which killed the cell after the reverse pass had finished. All rows had already been written to the CSV, so no data was lost. Stop the logger with `pkill nvidia-smi` next time.
 - **Not measured yet:** `partition_k`, `naiveMerge_k` and the total pipeline time. Rerun the sweep once 04-02 is integrated, with the clock log saved to `results/q3_clocks.csv`.
+
+## 2026-12-07: unified codebase (Koshik's kernels) under our timing method
+
+Host: Colab, Tesla T4 (sm_75), CUDA 13.0, branch `unified-koshik`. Files: `results/unified/sweep_q{1,2a,2b,3}_t4.csv`, produced by `check_and_time --sweep` (3000 ms warm-up, median of 20 launches, forward then reverse). Every row has correct=1. Before the sweep, `make verify` passed 1011 of 1011 cases (largest d = 2^29), and `make sanitize` reported 0 errors and 0 hazards under memcheck, racecheck and synccheck.
+
+What we read from it:
+- Q3 settles at 0.042 to 0.044 ns per element (about 180 to 190 GB/s counting read and write) from 8M upward in the forward pass. Koshik's own run showed a dip to about 110 GB/s between 10M and 40M. Under our warm-up the dip is gone, so we attribute it to his timing method, not to the kernel.
+- The reverse Q3 pass is up to 18% slower between 8M and 67M (0.052 against 0.044 ns per element at 16M). The two passes agree within 4% at 2^28 and 2^29. We have not explained this order effect.
+- Q2a runs at 0.05 to 0.08 ns per element up to d = 1024. d = 513 is the slowest point (0.098 to 0.101), because one 513-thread block per pair wastes most of a second warp.
+- Q2b grows from 0.08 ns per element at d = 2 to about 0.32 at d = 1024, as expected from log2(d) merge passes.
+- Q1 is a single block, so its time (4.5 to 6.4 microseconds) is launch latency, flat in d.
