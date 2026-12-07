@@ -85,3 +85,12 @@ Observed shape (warm data, for the slides; the explanations below are not verifi
   there's enough work per launch.
 - d = 513 is about 20% worse per element than d = 512. Only one 513-thread pair fits per
   block, so a block is about half full; this is the `(1024/d)*d` thread-count rule at work.
+
+## 2026-12-07: Q3 merge-stage sweep (mergeLarge_k only)
+
+- **Host:** Tesla T4 (sm_75), driver 580.82.07, CUDA 13.0, Google Colab. Commit `695c996`, build `nvcc -O3 -std=c++17 -lineinfo -arch=sm_75 -Icommon`, seed 12345.
+- **Method:** the same as the warm Q2a re-run. For each d we ran 3000 ms of back-to-back launches, then took the median of 20 launches, timing the kernel only. The forward pass ran from d = 2^16 to 2^28, and the reverse pass ran straight after it in the same session. Both passes are in `results/q3_sweep_t4_warm.csv`. `aSplit[]` came from the host search, so only `mergeLarge_k` is timed.
+- **Clock log:** `nvidia-smi` logged `clocks.sm`, `clocks.mem`, temperature and power every 500 ms into `/content/q3_clocks.csv` on the Colab host (424 samples). That file was not copied into the repository. Its summary: the memory clock stayed at 5000 MHz in every sample taken under load. The SM clock moved between 585 MHz (idle gaps while the host generated and sorted the inputs) and 1590 MHz, with most loaded samples at 1320–1350 MHz or at 1590 MHz. We did not line the clock samples up with each row's `unix_ms`.
+- **Noise:** the forward and reverse medians agree within 0.5% for every d from 2^24 to 2^28, where each launch lasts 1.4 to 21.6 ms. Between 2^19 and 2^23 they agree within 6%, the largest gap being 5.9% at 2^19 (0.0406 ms forward, 0.0430 ms reverse). Read differences below about 6% as noise for d under 2^24, and below about 1% above it.
+- **Incident:** the cell that ran the sweep ended with `pkill -f lms` to stop the clock logger, and that pattern also matched the cell's own shell, which killed the cell after the reverse pass had finished. All rows had already been written to the CSV, so no data was lost. Stop the logger with `pkill nvidia-smi` next time.
+- **Not measured yet:** `partition_k`, `naiveMerge_k` and the total pipeline time. Rerun the sweep once 04-02 is integrated, with the clock log saved to `results/q3_clocks.csv`.
