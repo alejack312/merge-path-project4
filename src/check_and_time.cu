@@ -16,6 +16,8 @@
  *       For each d: check the output once, run the kernel back to back for
  *       MS milliseconds (default 3000) so the GPU reaches its sustained
  *       clock, then report the median of 20 individually timed launches.
+ *       The q3 sweep also writes a q3_thrust row per d: thrust::merge on the
+ *       same inputs, checked and timed the same way, as a baseline.
  *       Rows are appended to PATH with a provenance header.
  ******************************************************************************/
 
@@ -389,6 +391,21 @@ static int runSweep(const std::string& q, size_t N, bool reverse, int warmupMs, 
                 ms = medianMs(both, warmupMs);  // partition + merge, as one total
                 tpb = kZ; blocks = p.P;
                 testCUDA(cudaFree(dAd)); testCUDA(cudaFree(dBd));
+
+                // Baseline: thrust::merge on the same inputs, timed the same way (warm-up, median of 20).
+                // The output buffer is cleared first, so a stale Merge Path result cannot pass the check.
+                auto thrustMerge = [&] {
+                    thrust::merge(thrust::device_ptr<int>(dA), thrust::device_ptr<int>(dA) + lenA,
+                                  thrust::device_ptr<int>(dB), thrust::device_ptr<int>(dB) + lenB,
+                                  thrust::device_ptr<int>(dM));
+                };
+                testCUDA(cudaMemset(dM, 0, d * sizeof(int)));
+                thrustMerge();
+                testCUDA(cudaDeviceSynchronize());
+                const bool okThrust = sameAs(toHost(dM, d), ref, "q3 thrust sweep");
+                const float msThrust = medianMs(thrustMerge, warmupMs);
+                allOk &= okThrust;
+                writeRow(f, "q3_thrust", d, N, (size_t)lenA, 0, 0, msThrust, warmupMs, okThrust);
             }
             testCUDA(cudaFree(dA)); testCUDA(cudaFree(dB)); testCUDA(cudaFree(dM));
         }
