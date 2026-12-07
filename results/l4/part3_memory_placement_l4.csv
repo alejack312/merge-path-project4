@@ -1,0 +1,7 @@
+mode,time_ms
+twostage_vram_kernel,0.716
+twostage_pageable_e2e,34.442
+twostage_pinned_e2e,13.227
+twostage_mapped,11.255
+naive_vram_kernel,1.163
+naive_mapped,132.885

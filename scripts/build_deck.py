@@ -180,7 +180,7 @@ wide_figure_slide(
     "fig4_part3_tuning_stages.png",
     [("Stage 1", "partitionBig_k finds P + 1 cut diagonals on 128-byte aligned chunks: exact load balance, no atomics."),
      ("Stage 2", "mergeBig_k slides a 1280-element window: 256 threads × 5 outputs, 15 KB shared, 6 blocks per SM."),
-     ("Tuning", "P = 232 = 4 × 58 SMs is fastest (0.707 ms at 20M). Odd K = 5 avoids bank conflicts.")],
+     ("Tuning", "P = 116 = 2 × 58 SMs is fastest (0.712 ms at 20M), but 58 to 348 blocks are within 1%. Odd K = 5 avoids bank conflicts.")],
     "Partner B", [
         "No synchronization between blocks inside one kernel, hence two kernels (Green et al.).",
         "Z = 256, K = 5: 6 blocks × 15 KB = 90 KB ≤ 100 KB per SM gives full occupancy; gcd(5, 32) = 1 means no bank conflicts.",
@@ -205,7 +205,7 @@ wide_figure_slide(
     "fig6_part3_memory_placement.png",
     [("Pinned", "20M floats end to end in 13.2 ms: 2.6× faster than pageable (34.4 ms)."),
      ("Mapped", "Naive merge on mapped memory: 133 ms, because every binary-search probe crosses PCIe."),
-     ("Across parts", "The sort (2b, up to 384×) gains most: O(d log d) work per element moved, against O(d) for merging.")],
+     ("vs. Thrust", "Right chart: we lose only from 2M to 5M, where both inputs and the output fit in the 48 MB L2.")],
     "Partner B", [
         "Close the loop from slide 3: mapped memory helped the one-pass sort, and collapses under repeated uncoalesced probes.",
         "This is the course rule: use mapped memory rarely.",
