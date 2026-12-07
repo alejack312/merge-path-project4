@@ -189,22 +189,22 @@ wide_figure_slide(
 
 # 5. Part 3 scaling -----------------------------------------------------------------------
 wide_figure_slide(
-    "Part 3: the merge scales linearly at about 228 GB/s and edges out thrust::merge",
+    "Part 3: the merge scales linearly at about 240 GB/s and beats thrust::merge above 10M",
     "fig5_part3_scaling_thrust.png",
-    [("Linear in d", "100M elements in 3.50 ms (int) and 3.51 ms (float): both 32-bit, both bound by DRAM bandwidth."),
-     ("vs. naive", "2.45× faster than one global binary search per output (8.60 ms at 100M)."),
-     ("vs. Thrust", "1.05× to 1.06× faster than CUB-backed thrust::merge (3.70 ms) from 10M to 100M.")],
+    [("Linear in d", "100M elements in 3.35 ms (int) and 3.32 ms (float): both 32-bit, both bound by DRAM bandwidth."),
+     ("vs. naive", "2.4× to 2.6× faster than one global binary search per output (8.03 ms int, 8.78 ms float at 100M)."),
+     ("vs. Thrust", "1.11× faster than CUB-backed thrust::merge at 100M (3.35 vs 3.71 ms), 1.02× at 10M.")],
     "Partner B", [
         "2012 vs. 2026: Green et al. beat Thrust v1.3 by 10× because Thrust had no Merge Path then. CUDA 13 Thrust uses CUB's Merge Path.",
-        "At 5M the data fits in the 48 MB L2 (about 604 GB/s) and Thrust edges ahead, 0.058 ms against 0.066 ms, because we launch two kernels. If asked: on a T4 with warm-up and a median of 20, the two are level above 32M.",
+        "At 2M to 5M the data fits in the 48 MB L2 and Thrust wins in the part3 harness: 0.056 ms against 0.081 ms at 5M. Our single-kernel Q3 sweep wins at every size (0.066 vs 0.140 ms at 4M), so name the harness if asked.",
         "CPU speedup flattens past 20M while the GPU stays linear."])
 
 # 6. Memory placement ---------------------------------------------------------------------
 wide_figure_slide(
-    "Part 3: pinned memory wins end to end, while mapped memory is 265× slower for the naive merge",
+    "Part 3: pinned memory wins end to end, while mapped memory is 186× slower for the naive merge",
     "fig6_part3_memory_placement.png",
-    [("Pinned", "20M floats end to end in 13.3 ms: 3.2× faster than pageable (42.7 ms)."),
-     ("Mapped", "Naive merge on mapped memory: 192 ms, because every binary-search probe crosses PCIe."),
+    [("Pinned", "20M floats end to end in 13.2 ms: 2.6× faster than pageable (34.4 ms)."),
+     ("Mapped", "Naive merge on mapped memory: 133 ms, because every binary-search probe crosses PCIe."),
      ("Across parts", "The sort (2b, up to 384×) gains most: O(d log d) work per element moved, against O(d) for merging.")],
     "Partner B", [
         "Close the loop from slide 3: mapped memory helped the one-pass sort, and collapses under repeated uncoalesced probes.",
