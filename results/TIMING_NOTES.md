@@ -102,6 +102,6 @@ Host: Colab, Tesla T4 (sm_75), CUDA 13.0, branch `unified-koshik`. Files: `resul
 What we read from it:
 - Q3 settles at 0.042 to 0.044 ns per element (about 180 to 190 GB/s counting read and write) from 8M upward in the forward pass. Koshik's own run showed a dip to about 110 GB/s between 10M and 40M. Under our warm-up the dip is gone, so we attribute it to his timing method, not to the kernel.
 - The reverse Q3 pass is up to 18% slower between 8M and 67M (0.052 against 0.044 ns per element at 16M). The two passes agree within 4% at 2^28 and 2^29. We have not explained this order effect.
-- Q2a runs at 0.05 to 0.08 ns per element up to d = 1024. d = 513 is the slowest point (0.098 to 0.101), because one 513-thread block per pair wastes most of a second warp.
+- Q2a runs at 0.05 to 0.08 ns per element up to d = 1024. d = 513 is the slowest point (0.098 to 0.101), because each pair gets a 513-thread block, whose 17th warp holds a single thread (our unprofiled reading).
 - Q2b grows from 0.08 ns per element at d = 2 to about 0.32 at d = 1024, as expected from log2(d) merge passes.
 - Q1 is a single block, so its time (4.5 to 6.4 microseconds) is launch latency, flat in d.
