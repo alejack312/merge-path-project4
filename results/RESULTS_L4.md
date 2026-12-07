@@ -2,7 +2,7 @@
 
 Koshik ran `scripts/` on an NVIDIA L4 (sm_89, driver 580.82.07, CUDA 13.0) at commit 9604073 on main. All builds used `nvcc -O3 -arch=sm_89`. Each sweep ran twice, once forward and once in reverse order, and the two passes agree within about 1 to 3 percent. Times are medians in ms.
 
-The raw CSVs and the plots in `results/l4/` and `results/figures/l4/` were not in the repo when we wrote this. These numbers come from the run log Koshik shared.
+The raw CSVs, logs and plots are in `results/l4/` and `results/figures/l4/`.
 
 ## Correctness
 
@@ -53,17 +53,23 @@ Time stays flat at about 0.0051 ms from d = 2 to d = 1024. The kernel is bound b
 - From 262K to 4M elements Thrust has a floor of about 0.11 ms, which is where our largest margins come from.
 - At large d we hold about 0.034 ns per element, or roughly 233 GB/s if each element costs 8 bytes of traffic (one read and one write).
 
-## Part 3: two-stage merge
+## Part 3: two-stage merge (`part3_merge_big.cu`)
 
-| d | Naive ms | Two-stage kernel ms | Two-stage total ms | GB/s | Speedup |
+The int-key table from `results/l4/part3_l4.log` is below. Part is the partition kernel, Mrg is the merge kernel and 2Stg is their sum. vsThrst is Thrst divided by 2Stg. The float-key table in the same log is within a few percent of this one.
+
+| d | Naive ms | 2Stg ms | Thrust ms | GB/s | vs Thrust |
 |---|---|---|---|---|---|
-| 20M | 1.1615 | 0.6799 | 0.7435 | 228.90 | 1.06x |
-| 40M | 2.4878 | 1.3436 | 1.4799 | 234.59 | 1.08x |
-| 60M | 4.2904 | 1.9527 | 2.2212 | 243.17 | 1.13x |
-| 80M | 6.1299 | 2.6414 | 2.9918 | 240.27 | 1.12x |
-| 100M | 8.7755 | 3.3011 | 3.7034 | 240.64 | 1.11x |
+| 200K | 0.0096 | 0.0167 | 0.0227 | 95.86 | 1.36x |
+| 1M | 0.0390 | 0.0261 | 0.0289 | 306.41 | 1.11x |
+| 2M | 0.0810 | 0.0403 | 0.0359 | 396.56 | 0.89x |
+| 5M | 0.2391 | 0.0813 | 0.0556 | 492.01 | 0.68x |
+| 10M | 0.5566 | 0.3643 | 0.3725 | 219.58 | 1.02x |
+| 20M | 1.1512 | 0.7143 | 0.7449 | 223.98 | 1.04x |
+| 100M | 8.0347 | 3.3484 | 3.7080 | 238.92 | 1.11x |
 
-We take the column meanings from the Part 3 output header, which the log did not include. The "Speedup" column is copied from the program's own output.
+- The two-stage merge beats the naive merge by 1.5 to 2.9 times from 1M up.
+- Thrust wins at 2M and 5M. At those sizes both inputs and the output fit in the L4's 48 MB L2 cache, so the effective bandwidth goes past DRAM peak and Thrust's single fused pass gains more than our two kernels do.
+- From 10M up, everything runs out of DRAM at about 220 to 240 GB/s and the two-stage merge is 1.02 to 1.13 times faster than Thrust.
 
 Memory mode comparison:
 
@@ -79,9 +85,15 @@ Memory mode comparison:
 - Pinned memory is 2.6 times faster than pageable memory.
 - Mapped zero-copy is the fastest end-to-end path for the two-stage merge. The naive merge is far slower with mapped memory, because its scattered reads each cross PCIe.
 
+## Two harnesses, two Thrust results
+
+`check_and_time` (the Q3 sweep) and `part3` both time Thrust, and they disagree at small sizes. In the Q3 sweep, Thrust has a floor of about 0.11 ms from 262K to 4M, and our merge wins at every size. In `part3`, Thrust takes 0.056 ms at 5M and beats the two-stage merge. The two programs use different kernels on our side, and they warm up and reuse buffers differently. We have not yet found which difference explains the gap, so we should quote each result with its harness.
+
+At 10M and above the two harnesses agree: Thrust takes about 3.70 to 3.80 ms at 100M, and we are 1.10 to 1.11 times faster.
+
 ## Differences from the slide deck
 
 The deck was built from the figures in Koshik's guide, before this run existed.
 
-1. The slide 6 callout says we are 1.05x to 1.06x faster than Thrust (3.70 ms). Measured, we are 1.10x faster at 100M (3.44 versus 3.80 ms) and 1.26x faster at 10M.
-2. The slide 6 notes say Thrust wins at 5M (0.058 versus 0.066 ms). This run never shows Thrust winning. At 4M we take 0.066 ms and Thrust takes 0.140 ms.
+1. The slide 6 callout says we are 1.05x to 1.06x faster than Thrust (3.70 ms). Measured at 100M, we are 1.10x to 1.11x faster in both harnesses. At 20M, `part3` measures 1.04x to 1.06x.
+2. The slide 6 notes say Thrust wins at 5M (0.058 versus 0.066 ms). `part3` confirms the direction (0.056 versus 0.081 ms for int keys). The Q3 sweep does not. The notes should name the harness.
