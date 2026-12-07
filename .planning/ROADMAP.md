@@ -115,5 +115,5 @@ Four CUDA kernels built on one merge-path diagonal search. First we get a GPU ho
 | 2. Harness & Q1 Single-Block Merge | done | Complete (unified harness) | 2026-12-07 |
 | 3. Q2a Batch Merge then Q2b Batch Sort | done | Complete (Koshik kernels, verified) | 2026-12-07 |
 | 4. Q3 Large Partitioned Merge | done | Complete (Koshik kernel, verified to 2^29) | 2026-12-07 |
-| 5. Measurement, Plots & README | partial | Sweeps + README done; plots and baselines open | - |
-| 6. Slides, Rehearsal & Submission | 0/TBD | Not started | - |
+| 5. Measurement, Plots & README | mostly done | Final L4 run (verify, sanitize, sweeps, plots) in results/l4 and results/RESULTS_L4.md; Thrust baseline done. Open: CUB segmented-sort baseline for Q2b, memcpy reference bandwidth | - |
+| 6. Slides, Rehearsal & Submission | in progress | Deck built (title + 6 result slides) with L4 numbers and figures, pptx and Google Slides. Open: speaker names, two rehearsals, email by 9 Dec | - |
