@@ -3,96 +3,28 @@
 CUDA implementations of GPU Merge Path (Green, McColl & Bader, ICS 2012).
 Team: Koshik Seeburrun, Alejandro Jackson. Sorbonne Universite, UM5IN952.
 
-## Environment
+## Where the code is
 
-Recorded from the GPU host session on 2026-12-02 (raw output in `.planning/phases/01-environment-code-inventory/host-session.log`).
+All code lives in `Project 4/Codes/`. Its README (`Project 4/README.md`) describes the kernels and the experiments. This branch keeps one codebase. We kept Koshik's kernels, because on the same T4 they were faster than our earlier `src/` versions (see `results/COMPARISON_T4.md`), and we added our verification and timing method on top of them as `check_and_time.cu`.
 
-- GPU name: Tesla T4
-- Compute capability (SM): 7.5 (`SM=75`)
-- Driver version: 580.82.07
-- `nvcc --version` release line: Cuda compilation tools, release 13.0, V13.0.88
-- Host used: Google Colab, T4 GPU runtime
-- Date: 2026-12-02
-- Build line: `make SM=75 probe`
-- Build line without make: `nvcc -O3 -std=c++17 -lineinfo -arch=sm_75 -Icommon src/probe.cu -o probe`
+## Build, check and time
 
-## Build
-
-Find the SM value with `nvidia-smi --query-gpu=name,compute_cap --format=csv`
-(compute capability 7.5 becomes `SM=75`). The Makefile refuses to build
-without `SM`. Run `./probe`; it must print the GPU line and `PASS`.
-
-Never paste credentials, tokens or host passwords into this file or into
-any output you commit.
-
-## Q3: merging two large arrays across many blocks
-
-Build and check:
+Run these in `Project 4/Codes/` on a GPU host. Pick `ARCH` from `nvidia-smi --query-gpu=name,compute_cap --format=csv` (compute capability 7.5 becomes `sm_75`).
 
 ```bash
-make -f Makefile -f q3.mk SM=75 q3
-./q3 --verify                  # size, split and key matrix, then the largest d, against std::merge
-make -f Makefile -f q3.mk SM=75 q3_sanitize
-./q3 --sweep --csv results/q3_sweep.csv
-./q3 --sweep --reverse --csv results/q3_sweep.csv
+make ARCH=sm_75 part1 part2 part3   # Koshik's experiments, unchanged
+make ARCH=sm_75 verify              # edge cases for Q1, Q2a, Q2b, Q3 against std::merge / std::sort
+make ARCH=sm_75 sanitize            # the same checks at small sizes under memcheck, racecheck, synccheck
+make ARCH=sm_75 sweep               # warm-up + median-of-20 timing, into sweep_q1.csv ... sweep_q3.csv
 ```
 
-### How the two stages work
+`check_and_time.cu` includes the three part files with `P4_NO_MAIN` defined, so it checks and times the exact kernels the experiments use. It adds:
 
-A single block cannot merge arrays of hundreds of millions of elements, so
-the merge is cut into tiles of `Q3_TILE = 1024` outputs and each tile goes to
-its own block. The work happens in two kernels that share one array,
-`aSplit[]`, whose contract lives in `common/q3_split.cuh`.
+- **Edge cases.** Splits with |A| = 0, 1, d/2, d-1 and d. Sizes that are not powers of two. Heavy duplicates (keys in [0,3], where A must win ties). Every A below every B, and the reverse. Batch counts that do not fill the last block. For Q3, sizes around the 1280-element window and the largest d that fits (capped at 2^29).
+- **Timing.** For each d the output is checked once, the kernel runs back to back for 3000 ms so the GPU reaches its sustained clock, and then 20 launches are timed one at a time with CUDA events. The CSV records the median, the GPU, the runtime version and a timestamp per row. Running the sweep forward and then in reverse shows whether the order of sizes affects the result.
 
-The partition stage, `partition_k`, runs one diagonal search per tile
-boundary. Entry `b` of `aSplit[]` is the number of elements of A that come
-before output `b * 1024` in the merged result, and the matching position in B
-follows from the diagonal. This is the only place where the search touches
-global memory, and it runs once per tile rather than once per output.
+## History
 
-The merge stage, `mergeLarge_k` (`src/q3_merge_tile.cuh`), gives each block
-one tile. Merge Path guarantees that a tile of 1024 outputs is built from a
-slice of A and a slice of B whose lengths sum to exactly 1024, although the
-proportion between the two is unknown in advance. The block therefore loads
-both slices, A first and then B, into a single shared buffer of 1024 ints
-with coalesced reads. After one barrier, every thread runs its own diagonal
-search inside that buffer and writes one output. The scattered reads of the
-binary search hit shared memory, and global memory is read once and written
-once per element, in contiguous runs.
+Our earlier kernels (`src/`, `common/`, their tests and Makefiles) were removed on this branch and remain in git history on `main` and `q3-merge-kernel`. Their measurements stay in `results/`, with notes in `results/TIMING_NOTES.md`.
 
-### Results
-
-Measured on a Tesla T4 (sm_75, driver 580.82.07, CUDA 13.0) in Colab on
-2026-12-07, at commit `695c996`. For each d we ran 3 s of back-to-back
-launches to bring the GPU to a sustained clock, then took the median of 20
-launches. The sweep ran forward and then in reverse, and both passes are in
-`results/q3_sweep_t4_warm.csv`. Every row matched `std::merge` exactly
-(`correct=1`).
-
-The timed kernel is `mergeLarge_k` alone, with `aSplit[]` computed on the
-host. The partition kernel and the naive one-search-per-output kernel are not
-yet integrated, so the `partition_ms`, `total_ms` and `naive_ms` columns are
-empty, and the partition share of the total and the speed-up over the naive
-merge are still to be measured.
-
-Above about one million elements the merge time grows linearly with d. The
-cost per element sits between 0.080 and 0.085 ns from d = 2^20 (0.089 ms) to
-d = 2^28 (21.59 ms), and each doubling of d from 2^24 upward multiplies the
-time by 1.98 to 2.00. Below that size the fixed cost of the launch weighs
-more: at d = 2^16 the kernel takes 0.0087 ms, which is 0.133 ns per element,
-because 64 blocks are not enough to fill the 40 multiprocessors of the T4 for
-long. The forward and reverse passes agree within 0.5% for every d from 2^24
-upward, and within 6% between 2^19 and 2^23, the largest gap being 5.9% at
-2^19. The memory clock stayed at
-5000 MHz for the whole run.
-
-At d = 2^28 the kernel reads and writes 4 bytes per element, which comes to
-about 99 GB/s, roughly a third of the 320 GB/s the T4 is specified for.
-*Unverified:* that comparison uses the data-sheet figure, not a measured copy
-on this GPU, and whether the merge is bound by memory bandwidth will be
-settled when Phase 5 times `cudaMemcpy` on the same host.
-
-The largest d in the sweep is 2^28 = 268,435,456 elements. Device memory did
-not set that limit, since 14,807 MiB were free and would hold about 1.29
-billion elements of A, B and the output. We capped d at 2^28 so that every
-row could be compared in full against `std::merge` in host memory.
+Never paste credentials, tokens or host passwords into this file or into any output you commit.

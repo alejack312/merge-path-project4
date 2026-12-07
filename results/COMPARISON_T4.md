@@ -47,12 +47,14 @@ Int keys. Both runs use N = 50000 pairs for d up to 128. For d of 256 and above,
 | 512 | 0.082 | 0.109 | 0.097 | about 1.3x |
 | 1024 | 0.092 | 0.118 | 0.103 | about 1.3x |
 
-We first suspected that our N = 10000 runs left the GPU partly idle. The N = 50000 rerun rules that out. Our time per element stays between 0.09 and 0.12 ns whatever N is, so the gap comes from the kernels. Our likely explanation, which we have not profiled, is the amount of searching. Our kernel runs one diagonal binary search per output element. His kernels do fewer searches per output, which would also explain why his lead shrinks as d grows.
+We first suspected that our N = 10000 runs left the GPU partly idle. The N = 50000 rerun rules that out. Our time per element stays between 0.09 and 0.12 ns whatever N is, so the gap comes from the kernels.
+
+Correction, made after reading his source: his Q2a kernel uses the same algorithm as ours. Each thread runs one diagonal binary search in shared memory and writes one output. An earlier version of this note guessed that he did fewer searches per output. That is true of his Q3 kernel only. For Q2a the visible difference is the block size. He launches 512 threads per block for d up to 512, and we launched 1024. On the T4 (1024 threads per SM at most) that allows two blocks per SM instead of one, so one block can compute while the other waits at its barrier. This explanation is unverified, since we have not profiled either kernel.
 
 ## What each codebase has that the other does not
 
 His:
-- About 2 times faster on Q2a, and 1.15 to 1.9 times faster on Q3, on the same GPU.
+- About 2 times faster on Q2a, and 1.15 to 1.9 times faster on Q3, on the same GPU. (Q2a uses the same algorithm with a smaller block size. Q3 uses a sliding window with 5 outputs per thread.)
 - A complete Q1 and Q2b, plus Thrust baselines, a naive-kernel comparison, and a memory-placement study.
 
 Ours:

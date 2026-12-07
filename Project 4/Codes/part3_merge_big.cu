@@ -585,6 +585,7 @@ bool runMemoryPlacementStudy(int bestP, FILE* csv) {
     return allPassed;
 }
 
+#ifndef P4_NO_MAIN  // check_and_time.cu includes this file for its kernels only
 int main() {
     // Must precede any other CUDA call to enable mapped (zero-copy) host memory
     testCUDA(cudaSetDeviceFlags(cudaDeviceMapHost));
@@ -611,3 +612,4 @@ int main() {
     printf("Part 3 Status: %s\n", ok ? "ALL TESTS PASSED" : "FAILURES DETECTED");
     return ok ? 0 : 1;
 }
+#endif  // P4_NO_MAIN

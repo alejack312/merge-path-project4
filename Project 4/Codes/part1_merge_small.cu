@@ -185,6 +185,7 @@ bool runTestCase(const char* label, int lenA, int lenB, bool withDuplicates, boo
     return ok;
 }
 
+#ifndef P4_NO_MAIN  // check_and_time.cu includes this file for its kernels only
 int main() {
     printDeviceSpecs();
 
@@ -207,3 +208,4 @@ int main() {
     printf("\nPart 1 Status: %s\n", allOk ? "ALL TESTS PASSED" : "FAILURES DETECTED");
     return allOk ? 0 : 1;
 }
+#endif  // P4_NO_MAIN

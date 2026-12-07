@@ -1,0 +1,435 @@
+/******************************************************************************
+ * Project 4 — Verification and timing harness for the kernels in
+ * part1_merge_small.cu, part2_batch_merge_sort.cu and part3_merge_big.cu.
+ *
+ * The part files are included with P4_NO_MAIN, so this file reuses the exact
+ * kernels the experiments time. It adds two things the experiments lack:
+ *
+ *   --verify [--quick]
+ *       Edge cases checked bit-for-bit against std::merge / std::sort:
+ *       uneven splits (|A| = 0, 1, d/2, d-1, d), d not a power of two,
+ *       heavy duplicates (keys in [0,3], A wins ties), every A < every B
+ *       and every B < every A, and N not a multiple of pairs per block.
+ *       --quick keeps the sizes small enough for compute-sanitizer.
+ *
+ *   --sweep q1|q2a|q2b|q3 [--n N] [--reverse] [--warmup-ms MS] [--csv PATH]
+ *       For each d: check the output once, run the kernel back to back for
+ *       MS milliseconds (default 3000) so the GPU reaches its sustained
+ *       clock, then report the median of 20 individually timed launches.
+ *       Rows are appended to PATH with a provenance header.
+ ******************************************************************************/
+
+#define P4_NO_MAIN
+#include "part1_merge_small.cu"
+#include "part2_batch_merge_sort.cu"
+#include "part3_merge_big.cu"
+
+#include <chrono>
+#include <cstring>
+#include <string>
+
+// ---------------------------------------------------------------------------
+// Test data: two sorted int arrays with a chosen key pattern
+// ---------------------------------------------------------------------------
+enum KeyMode { WIDE = 0, DUPS = 1, A_BELOW_B = 2, B_BELOW_A = 3 };
+static const char* kModeName[] = {"wide", "dups", "A<B", "B<A"};
+
+static void fillSorted(std::vector<int>& v, size_t off, size_t len, int lo, int hi, std::mt19937& rng) {
+    std::uniform_int_distribution<int> dist(lo, hi);
+    for (size_t i = 0; i < len; ++i) v[off + i] = dist(rng);
+    std::sort(v.begin() + off, v.begin() + off + len);
+}
+
+// Fills N pairs (A_i, B_i) laid out contiguously with stride lenA and lenB.
+static void makePairs(std::vector<int>& A, std::vector<int>& B, size_t N, int lenA, int lenB,
+                      KeyMode m, std::mt19937& rng) {
+    A.assign(N * lenA, 0);
+    B.assign(N * lenB, 0);
+    const int aLo = (m == B_BELOW_A) ? 2000001 : 0, aHi = (m == DUPS) ? 3 : aLo + 1000000;
+    const int bLo = (m == A_BELOW_B) ? 2000001 : 0, bHi = (m == DUPS) ? 3 : bLo + 1000000;
+    for (size_t i = 0; i < N; ++i) {
+        fillSorted(A, i * lenA, lenA, aLo, aHi, rng);
+        fillSorted(B, i * lenB, lenB, bLo, bHi, rng);
+    }
+}
+
+template <typename T>
+static T* toDevice(const std::vector<T>& h) {
+    T* d = nullptr;
+    testCUDA(cudaMalloc(&d, std::max<size_t>(1, h.size()) * sizeof(T)));
+    if (!h.empty()) testCUDA(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice));
+    return d;
+}
+
+static int* deviceBuffer(size_t n) {
+    int* d = nullptr;
+    testCUDA(cudaMalloc(&d, std::max<size_t>(1, n) * sizeof(int)));
+    return d;
+}
+
+static std::vector<int> toHost(const int* d, size_t n) {
+    std::vector<int> h(n);
+    if (n) testCUDA(cudaMemcpy(h.data(), d, n * sizeof(int), cudaMemcpyDeviceToHost));
+    return h;
+}
+
+// Reports the first mismatch, so a failure names the element that went wrong.
+static bool sameAs(const std::vector<int>& got, const std::vector<int>& ref, const char* what) {
+    for (size_t i = 0; i < ref.size(); ++i) {
+        if (got[i] != ref[i]) {
+            printf("FAIL %s: first mismatch at index %zu (got %d, expected %d)\n", what, i, got[i], ref[i]);
+            return false;
+        }
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Launchers: the same grid, block and shared-memory choices the part files use
+// ---------------------------------------------------------------------------
+static void launchQ1(const int* dA, int lenA, const int* dB, int lenB, int* dM) {
+    const int d = lenA + lenB;
+    mergeSmall_k<int><<<1, d, d * sizeof(int)>>>(dA, lenA, dB, lenB, dM);
+}
+
+struct BatchGrid { int tpb, blocks; };
+static BatchGrid batchGrid(int d, size_t N) {
+    const int tpb = chooseBatchBlockSize(d);
+    const int ppb = tpb / d;
+    return {tpb, (int)((N + ppb - 1) / ppb)};
+}
+
+static void launchQ2a(const int* dA, int lenA, const int* dB, int lenB, int* dM, int d, int N) {
+    const BatchGrid g = batchGrid(d, N);
+    mergeSmallBatch_k<int><<<g.blocks, g.tpb, (size_t)g.tpb * sizeof(int)>>>(dA, lenA, dB, lenB, dM, d, N);
+}
+
+static void launchQ2b(const int* dIn, int* dOut, int d, int N) {
+    const BatchGrid g = batchGrid(d, N);
+    sortSmallBatch_k<int><<<g.blocks, g.tpb, (size_t)2 * g.tpb * sizeof(int)>>>(dIn, dOut, d, N);
+}
+
+// Q3 uses P = 4 x SM count, the best block count Experiment 1 found on the T4 and L4.
+static constexpr int kZ = 256, kK = 5;
+struct Q3Plan { int P, chunk, partBlocks; };
+static Q3Plan q3Plan(int n) {
+    int sms = 0;
+    testCUDA(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0));
+    const int P = 4 * sms;
+    const int raw = (n + P - 1) / P;
+    return {P, ((raw + 31) / 32) * 32, (P + 1 + 127) / 128};
+}
+
+static void launchQ3Partition(const int* dA, int lenA, const int* dB, int lenB,
+                              int* dAd, int* dBd, const Q3Plan& p) {
+    partitionBig_k<int><<<p.partBlocks, 128>>>(dA, lenA, dB, lenB, dAd, dBd, p.P, p.chunk);
+}
+static void launchQ3Merge(const int* dA, const int* dB, int* dM, const int* dAd, const int* dBd, const Q3Plan& p) {
+    mergeBig_k<int, kZ, kK><<<p.P, kZ>>>(dA, dB, dM, dAd, dBd);
+}
+
+// ---------------------------------------------------------------------------
+// --verify
+// ---------------------------------------------------------------------------
+static std::vector<int> splitsFor(int d) {
+    std::vector<int> s = {0, 1, d / 2, d - 1, d};
+    std::sort(s.begin(), s.end());
+    s.erase(std::unique(s.begin(), s.end()), s.end());
+    s.erase(std::remove_if(s.begin(), s.end(), [d](int x) { return x < 0 || x > d; }), s.end());
+    return s;
+}
+
+static int gFail = 0, gCases = 0;
+static void record(bool ok) { ++gCases; if (!ok) ++gFail; }
+
+static void verifyQ1(std::mt19937& rng) {
+    for (int d : {1, 2, 3, 16, 17, 100, 511, 512, 513, 1000, 1024}) {
+        for (int lenA : splitsFor(d)) {
+            for (int m = 0; m < 4; ++m) {
+                const int lenB = d - lenA;
+                std::vector<int> A, B;
+                makePairs(A, B, 1, lenA, lenB, (KeyMode)m, rng);
+                std::vector<int> ref(d);
+                std::merge(A.begin(), A.end(), B.begin(), B.end(), ref.begin());
+                int *dA = toDevice(A), *dB = toDevice(B), *dM = deviceBuffer(d);
+                launchQ1(dA, lenA, dB, lenB, dM);
+                testCUDA(cudaGetLastError());
+                char what[96];
+                snprintf(what, sizeof what, "q1 d=%d nA=%d %s", d, lenA, kModeName[m]);
+                record(sameAs(toHost(dM, d), ref, what));
+                testCUDA(cudaFree(dA)); testCUDA(cudaFree(dB)); testCUDA(cudaFree(dM));
+            }
+        }
+    }
+}
+
+static void verifyQ2a(bool quick, std::mt19937& rng) {
+    const std::vector<int> ds = quick ? std::vector<int>{1, 17, 512, 513, 1024}
+                                      : std::vector<int>{1, 2, 3, 16, 17, 100, 511, 512, 513, 1000, 1024};
+    const std::vector<int> Ns = quick ? std::vector<int>{1, 37} : std::vector<int>{1, 1000, 1001};
+    for (int d : ds) for (int N : Ns) for (int lenA : splitsFor(d)) for (int m = 0; m < 4; ++m) {
+        const int lenB = d - lenA;
+        std::vector<int> A, B;
+        makePairs(A, B, N, lenA, lenB, (KeyMode)m, rng);
+        std::vector<int> ref((size_t)N * d);
+        for (int i = 0; i < N; ++i)
+            std::merge(A.begin() + (size_t)i * lenA, A.begin() + (size_t)(i + 1) * lenA,
+                       B.begin() + (size_t)i * lenB, B.begin() + (size_t)(i + 1) * lenB,
+                       ref.begin() + (size_t)i * d);
+        int *dA = toDevice(A), *dB = toDevice(B), *dM = deviceBuffer(ref.size());
+        launchQ2a(dA, lenA, dB, lenB, dM, d, N);
+        testCUDA(cudaGetLastError());
+        char what[96];
+        snprintf(what, sizeof what, "q2a d=%d N=%d nA=%d %s", d, N, lenA, kModeName[m]);
+        record(sameAs(toHost(dM, ref.size()), ref, what));
+        testCUDA(cudaFree(dA)); testCUDA(cudaFree(dB)); testCUDA(cudaFree(dM));
+    }
+}
+
+static void verifyQ2b(bool quick, std::mt19937& rng) {
+    const std::vector<int> ds = quick ? std::vector<int>{1, 3, 17, 513, 1024}
+                                      : std::vector<int>{1, 2, 3, 16, 17, 100, 511, 512, 513, 1000, 1024};
+    const std::vector<int> Ns = quick ? std::vector<int>{1, 37} : std::vector<int>{1, 1000, 1001};
+    for (int d : ds) for (int N : Ns) for (int m = 0; m < 2; ++m) {
+        std::uniform_int_distribution<int> dist(0, m == DUPS ? 3 : 1000000);
+        std::vector<int> in((size_t)N * d);
+        for (int& x : in) x = dist(rng);
+        std::vector<int> ref = in;
+        for (int i = 0; i < N; ++i) std::sort(ref.begin() + (size_t)i * d, ref.begin() + (size_t)(i + 1) * d);
+        int *dIn = toDevice(in), *dOut = deviceBuffer(in.size());
+        launchQ2b(dIn, dOut, d, N);
+        testCUDA(cudaGetLastError());
+        char what[96];
+        snprintf(what, sizeof what, "q2b d=%d N=%d %s", d, N, kModeName[m]);
+        record(sameAs(toHost(dOut, in.size()), ref, what));
+        testCUDA(cudaFree(dIn)); testCUDA(cudaFree(dOut));
+    }
+}
+
+static bool runQ3Once(int lenA, int lenB, KeyMode m, std::mt19937& rng) {
+    const int n = lenA + lenB;
+    std::vector<int> A, B;
+    makePairs(A, B, 1, lenA, lenB, m, rng);
+    std::vector<int> ref(n);
+    std::merge(A.begin(), A.end(), B.begin(), B.end(), ref.begin());
+    const Q3Plan p = q3Plan(n);
+    int *dA = toDevice(A), *dB = toDevice(B), *dM = deviceBuffer(n);
+    int *dAd = deviceBuffer(p.P + 1), *dBd = deviceBuffer(p.P + 1);
+    launchQ3Partition(dA, lenA, dB, lenB, dAd, dBd, p);
+    launchQ3Merge(dA, dB, dM, dAd, dBd, p);
+    testCUDA(cudaGetLastError());
+    char what[96];
+    snprintf(what, sizeof what, "q3 d=%d nA=%d %s", n, lenA, kModeName[m]);
+    const bool ok = sameAs(toHost(dM, n), ref, what);
+    testCUDA(cudaFree(dA)); testCUDA(cudaFree(dB)); testCUDA(cudaFree(dM));
+    testCUDA(cudaFree(dAd)); testCUDA(cudaFree(dBd));
+    return ok;
+}
+
+static void verifyQ3(bool quick, std::mt19937& rng) {
+    const int W = kZ * kK;
+    std::vector<int> ds = {1, 2, W - 1, W, W + 1, 3 * W + 17, 100003};
+    if (!quick) { ds.push_back(1 << 20); ds.push_back(10000019); }
+    for (int d : ds) for (int lenA : splitsFor(d)) for (int m = 0; m < 4; ++m)
+        record(runQ3Once(lenA, d - lenA, (KeyMode)m, rng));
+
+    if (!quick) {
+        // Largest d: 80% of free memory for A, B and M, capped at 2^29 so the host reference fits in Colab RAM.
+        size_t freeB = 0, totalB = 0;
+        testCUDA(cudaMemGetInfo(&freeB, &totalB));
+        size_t d = 1;
+        while (d * 2 * 2 * sizeof(int) <= freeB * 8 / 10 && d * 2 <= (size_t)1 << 29) d *= 2;
+        printf("largest-d: free %zu MiB, d = %zu\n", freeB >> 20, d);
+        record(runQ3Once((int)(d / 2), (int)(d - d / 2), WIDE, rng));
+    }
+}
+
+static int runVerify(bool quick, unsigned seed) {
+    std::mt19937 rng(seed);
+    verifyQ1(rng);
+    verifyQ2a(quick, rng);
+    verifyQ2b(quick, rng);
+    verifyQ3(quick, rng);
+    testCUDA(cudaDeviceSynchronize());
+    printf("%s: %d of %d cases passed (seed %u%s)\n", gFail ? "FAIL" : "PASS",
+           gCases - gFail, gCases, seed, quick ? ", quick" : "");
+    return gFail ? 1 : 0;
+}
+
+// ---------------------------------------------------------------------------
+// --sweep: warm-up to sustained clock, then median of 20 timed launches
+// ---------------------------------------------------------------------------
+static long long unixMs() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+// Runs launch() back to back for warmupMs so the SM clock settles, then times
+// kReps launches one at a time with CUDA events and returns the median in ms.
+template <typename F>
+static float medianMs(F launch, int warmupMs) {
+    constexpr int kReps = 20;
+    const auto t0 = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(warmupMs)) {
+        for (int i = 0; i < 10; ++i) launch();
+        testCUDA(cudaDeviceSynchronize());
+    }
+    cudaEvent_t e0, e1;
+    testCUDA(cudaEventCreate(&e0));
+    testCUDA(cudaEventCreate(&e1));
+    std::vector<float> t(kReps);
+    for (float& x : t) {
+        testCUDA(cudaEventRecord(e0));
+        launch();
+        testCUDA(cudaEventRecord(e1));
+        testCUDA(cudaEventSynchronize(e1));
+        testCUDA(cudaEventElapsedTime(&x, e0, e1));
+    }
+    testCUDA(cudaGetLastError());
+    testCUDA(cudaEventDestroy(e0));
+    testCUDA(cudaEventDestroy(e1));
+    std::sort(t.begin(), t.end());
+    return 0.5f * (t[kReps / 2 - 1] + t[kReps / 2]);
+}
+
+static FILE* openCsv(const char* path) {
+    FILE* probe = fopen(path, "r");
+    const bool fresh = (probe == nullptr);
+    if (probe) fclose(probe);
+    FILE* f = fopen(path, "a");
+    if (!f) { fprintf(stderr, "cannot open %s\n", path); exit(EXIT_FAILURE); }
+    if (fresh) {
+        cudaDeviceProp prop;
+        testCUDA(cudaGetDeviceProperties(&prop, 0));
+        int drv = 0;
+        testCUDA(cudaDriverGetVersion(&drv));
+        fprintf(f, "# GPU: %s (sm_%d%d), CUDA runtime %d, driver API %d\n",
+                prop.name, prop.major, prop.minor, CUDART_VERSION, drv);
+        fprintf(f, "# method: per d, back-to-back warm-up, then median of 20 launches, kernel time only\n");
+        fprintf(f, "question,d,N,nA,tpb,blocks,median_ms,ns_per_elem,warmup_ms,unix_ms,correct\n");
+    }
+    return f;
+}
+
+static void writeRow(FILE* f, const char* q, size_t d, size_t N, size_t nA, int tpb, int blocks,
+                     float ms, int warmupMs, bool ok) {
+    const double nsPerElem = ms * 1e6 / ((double)d * N);
+    fprintf(f, "%s,%zu,%zu,%zu,%d,%d,%.6f,%.4f,%d,%lld,%d\n",
+            q, d, N, nA, tpb, blocks, ms, nsPerElem, warmupMs, unixMs(), ok ? 1 : 0);
+    fflush(f);
+    printf("%s d=%zu N=%zu median %.4f ms, %.4f ns/elem%s\n", q, d, N, ms, nsPerElem, ok ? "" : "  WRONG OUTPUT");
+}
+
+static std::vector<size_t> smallDs() { return {2, 4, 8, 16, 32, 64, 100, 128, 256, 512, 513, 768, 1000, 1024}; }
+
+static std::vector<size_t> largeDs() {
+    std::vector<size_t> ds;
+    for (size_t d = (size_t)1 << 16; d <= (size_t)1 << 29; d *= 2) ds.push_back(d);
+    ds.push_back(10000000);
+    ds.push_back(100000000);
+    std::sort(ds.begin(), ds.end());
+    return ds;
+}
+
+static int runSweep(const std::string& q, size_t N, bool reverse, int warmupMs, const char* csv, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::vector<size_t> ds = (q == "q3") ? largeDs() : smallDs();
+    if (q == "q1") N = 1;
+    if (reverse) std::reverse(ds.begin(), ds.end());
+    FILE* f = openCsv(csv);
+    bool allOk = true;
+
+    for (size_t d : ds) {
+        const int lenA = (int)(d / 2), lenB = (int)(d - d / 2);
+        bool ok = true;
+        float ms = 0.0f;
+        int tpb = 0, blocks = 0;
+
+        if (q == "q2b") {
+            std::uniform_int_distribution<int> dist(0, 1000000);
+            std::vector<int> in(N * d);
+            for (int& x : in) x = dist(rng);
+            std::vector<int> ref = in;
+            for (size_t i = 0; i < N; ++i) std::sort(ref.begin() + i * d, ref.begin() + (i + 1) * d);
+            int *dIn = toDevice(in), *dOut = deviceBuffer(in.size());
+            launchQ2b(dIn, dOut, (int)d, (int)N);
+            ok = sameAs(toHost(dOut, in.size()), ref, "q2b sweep");
+            ms = medianMs([&] { launchQ2b(dIn, dOut, (int)d, (int)N); }, warmupMs);
+            const BatchGrid g = batchGrid((int)d, N);
+            tpb = g.tpb; blocks = g.blocks;
+            testCUDA(cudaFree(dIn)); testCUDA(cudaFree(dOut));
+        } else {
+            std::vector<int> A, B;
+            makePairs(A, B, N, lenA, lenB, WIDE, rng);
+            std::vector<int> ref(N * d);
+            for (size_t i = 0; i < N; ++i)
+                std::merge(A.begin() + i * lenA, A.begin() + (i + 1) * lenA,
+                           B.begin() + i * lenB, B.begin() + (i + 1) * lenB, ref.begin() + i * d);
+            int *dA = toDevice(A), *dB = toDevice(B), *dM = deviceBuffer(ref.size());
+            if (q == "q1") {
+                launchQ1(dA, lenA, dB, lenB, dM);
+                ok = sameAs(toHost(dM, d), ref, "q1 sweep");
+                ms = medianMs([&] { launchQ1(dA, lenA, dB, lenB, dM); }, warmupMs);
+                tpb = (int)d; blocks = 1;
+            } else if (q == "q2a") {
+                launchQ2a(dA, lenA, dB, lenB, dM, (int)d, (int)N);
+                ok = sameAs(toHost(dM, ref.size()), ref, "q2a sweep");
+                ms = medianMs([&] { launchQ2a(dA, lenA, dB, lenB, dM, (int)d, (int)N); }, warmupMs);
+                const BatchGrid g = batchGrid((int)d, N);
+                tpb = g.tpb; blocks = g.blocks;
+            } else {
+                const Q3Plan p = q3Plan((int)d);
+                int *dAd = deviceBuffer(p.P + 1), *dBd = deviceBuffer(p.P + 1);
+                auto both = [&] {
+                    launchQ3Partition(dA, lenA, dB, lenB, dAd, dBd, p);
+                    launchQ3Merge(dA, dB, dM, dAd, dBd, p);
+                };
+                both();
+                ok = sameAs(toHost(dM, d), ref, "q3 sweep");
+                ms = medianMs(both, warmupMs);  // partition + merge, as one total
+                tpb = kZ; blocks = p.P;
+                testCUDA(cudaFree(dAd)); testCUDA(cudaFree(dBd));
+            }
+            testCUDA(cudaFree(dA)); testCUDA(cudaFree(dB)); testCUDA(cudaFree(dM));
+        }
+        allOk &= ok;
+        writeRow(f, q.c_str(), d, N, (q == "q2b") ? 0 : (size_t)lenA, tpb, blocks, ms, warmupMs, ok);
+    }
+    fclose(f);
+    return allOk ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
+    bool verify = false, quick = false, reverse = false;
+    std::string sweep;
+    size_t N = 50000;
+    int warmupMs = 3000;
+    unsigned seed = 20261207;
+    const char* csv = "sweep.csv";
+
+    for (int a = 1; a < argc; ++a) {
+        if (!strcmp(argv[a], "--verify")) verify = true;
+        else if (!strcmp(argv[a], "--quick")) quick = true;
+        else if (!strcmp(argv[a], "--reverse")) reverse = true;
+        else if (!strcmp(argv[a], "--sweep") && a + 1 < argc) sweep = argv[++a];
+        else if (!strcmp(argv[a], "--n") && a + 1 < argc) N = strtoull(argv[++a], nullptr, 10);
+        else if (!strcmp(argv[a], "--warmup-ms") && a + 1 < argc) warmupMs = atoi(argv[++a]);
+        else if (!strcmp(argv[a], "--csv") && a + 1 < argc) csv = argv[++a];
+        else if (!strcmp(argv[a], "--seed") && a + 1 < argc) seed = (unsigned)strtoul(argv[++a], nullptr, 10);
+        else {
+            fprintf(stderr, "usage: %s --verify [--quick] | --sweep q1|q2a|q2b|q3 [--n N] [--reverse] "
+                            "[--warmup-ms MS] [--csv PATH] [--seed S]\n", argv[0]);
+            return 2;
+        }
+    }
+
+    cudaDeviceProp prop;
+    testCUDA(cudaGetDeviceProperties(&prop, 0));
+    printf("GPU: %s (sm_%d%d)\n", prop.name, prop.major, prop.minor);
+
+    if (verify) return runVerify(quick, seed);
+    if (sweep == "q1" || sweep == "q2a" || sweep == "q2b" || sweep == "q3")
+        return runSweep(sweep, N, reverse, warmupMs, csv, seed);
+    fprintf(stderr, "nothing to do: pass --verify or --sweep q1|q2a|q2b|q3\n");
+    return 2;
+}
