@@ -6,10 +6,10 @@ Four CUDA kernels built on one merge-path diagonal search. First we get a GPU ho
 
 ## Phases
 
-- [ ] **Phase 1: Environment & Code Inventory** - GPU host chosen and working, Koshik's code merged, build command fixed (target 30 Nov)
-- [ ] **Phase 2: Harness & Q1 Single-Block Merge** - Shared search, CPU oracle, edge-case suite and verified mergeSmall_k (target 1 Dec)
-- [ ] **Phase 3: Q2a Batch Merge then Q2b Batch Sort** - Batched small merges and sorts, verified and swept over d (track A, 2-5 Dec)
-- [ ] **Phase 4: Q3 Large Partitioned Merge** - Two-stage partition + merge for large arrays, verified and swept over d (track B, 2-5 Dec)
+- [x] **Phase 1: Environment & Code Inventory** - GPU host chosen and working, Koshik's code merged, build command fixed (target 30 Nov)
+- [x] **Phase 2: Harness & Q1 Single-Block Merge** - Shared search, CPU oracle, edge-case suite and verified mergeSmall_k (target 1 Dec)
+- [x] **Phase 3: Q2a Batch Merge then Q2b Batch Sort** - Batched small merges and sorts, verified and swept over d (track A, 2-5 Dec)
+- [x] **Phase 4: Q3 Large Partitioned Merge** - Two-stage partition + merge for large arrays, verified and swept over d (track B, 2-5 Dec)
 - [ ] **Phase 5: Measurement, Plots & README** - Final sweep on one GPU, figures, GB/s, baselines, README (code freeze 6 Dec)
 - [ ] **Phase 6: Slides, Rehearsal & Submission** - Talk built, rehearsed twice, materials emailed (6-9 Dec)
 
@@ -111,9 +111,9 @@ Four CUDA kernels built on one merge-path diagonal search. First we get a GPU ho
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Environment & Code Inventory | 1/2 | In Progress|  |
-| 2. Harness & Q1 Single-Block Merge | 0/TBD | Not started | - |
-| 3. Q2a Batch Merge then Q2b Batch Sort | 0/TBD | Not started | - |
-| 4. Q3 Large Partitioned Merge | 0/TBD | Not started | - |
-| 5. Measurement, Plots & README | 0/TBD | Not started | - |
+| 1. Environment & Code Inventory | done | Complete | 2026-12-07 |
+| 2. Harness & Q1 Single-Block Merge | done | Complete (unified harness) | 2026-12-07 |
+| 3. Q2a Batch Merge then Q2b Batch Sort | done | Complete (Koshik kernels, verified) | 2026-12-07 |
+| 4. Q3 Large Partitioned Merge | done | Complete (Koshik kernel, verified to 2^29) | 2026-12-07 |
+| 5. Measurement, Plots & README | partial | Sweeps + README done; plots and baselines open | - |
 | 6. Slides, Rehearsal & Submission | 0/TBD | Not started | - |

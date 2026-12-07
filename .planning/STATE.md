@@ -3,15 +3,15 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: executing
-stopped_at: Phases 1-3 planned and checker-verified; next /gsd-execute-phase 1
-last_updated: "2026-12-01T17:49:23.972Z"
-last_activity: 2026-11-28 - Roadmap created
+stopped_at: Phases 1-4 complete on branch unified-koshik; Phase 5 partial; next plan Phase 6 (slides)
+last_updated: "2026-12-07T00:00:00.000Z"
+last_activity: 2026-12-07 - Synced state with unified-koshik branch
 progress:
   total_phases: 6
-  completed_phases: 0
+  completed_phases: 4
   total_plans: 9
   completed_plans: 1
-  percent: 0
+  percent: 67
 ---
 
 # Project State
@@ -25,12 +25,11 @@ See: .planning/PROJECT.md (updated 2026-11-28)
 
 ## Current Position
 
-Phase: 1 of 6 (Environment & Code Inventory)
-Plan: 0 of TBD
-Status: Phases 1-3 planned (9 plans); ready to execute Phase 1
-Last activity: 2026-11-28 - Roadmap created
+Phase: 6 of 6 (Slides, Rehearsal & Submission), with Phase 5 leftovers folded in
+Status: Phases 1-4 complete. Work landed outside the GSD plans, on branch `unified-koshik`: Koshik's kernels are the single codebase, `check_and_time.cu` adds verify (1011/1011), sanitize (0 errors) and warm sweeps for Q1, Q2a, Q2b and Q3 (`results/unified/`). Phase 5 has sweeps, README, TIMING_NOTES, COMPARISON_T4 and CODE_DIFFERENCES; plots from the unified CSVs and Thrust/CUB baselines are still open.
+Last activity: 2026-12-07 - Synced state with the repo
 
-Progress: [█░░░░░░░░░] 11%
+Progress: [███████░░░] 67%
 
 ## Performance Metrics
 
@@ -61,12 +60,11 @@ None yet.
 
 ### Blockers/Concerns
 
-- No local GPU; the GPU host must be chosen and verified by 30 Nov
-- Koshik's existing code is not yet inventoried
+- unified-koshik not yet merged into main or reviewed by Koshik
 - Open question: do code slides count toward the 5-6 results-slide limit?
 
 ## Session Continuity
 
 Last session: 2026-12-01T17:49:23.929Z
-Stopped at: Phases 1-3 planned and checker-verified; next /gsd-execute-phase 1
+Stopped at: Phases 1-4 complete; next plan Phase 6
 Resume file: None
