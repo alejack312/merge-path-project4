@@ -1,4 +1,4 @@
-"""Plot the unified T4 sweeps for the slides.
+"""Plot the unified sweeps of one GPU for the slides.
 
 Reads the CSVs written by `check_and_time --sweep` in results/unified/ and writes
 PNG figures to results/figures/. Each CSV holds a forward pass (small d first)
@@ -7,8 +7,15 @@ passes as the line, and both passes as a shaded band, so the run-to-run spread
 stays visible.
 
 Usage (from the repository root):
-    python scripts/plot_unified.py
+    python scripts/plot_unified.py                    # T4 data in results/unified/
+    python scripts/plot_unified.py --gpu l4           # L4 data in results/l4/ (scripts/run_l4.sh)
+
+Each GPU reads sweep_q1_<gpu>.csv, sweep_q2a_<gpu>.csv, sweep_q2b_<gpu>.csv and
+sweep_q3_thrust_<gpu>.csv, and writes its figures to results/figures/<gpu>/
+(the T4 keeps results/figures/ itself, where its slide figures already live).
 """
+
+import argparse
 
 from pathlib import Path
 
@@ -19,11 +26,17 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "results" / "unified"
-OUT = ROOT / "results" / "figures"
+# Per GPU: data folder, figure folder, label and datasheet memory bandwidth in GB/s.
+GPUS = {
+    "t4": (ROOT / "results" / "unified", ROOT / "results" / "figures", "Tesla T4", 320.0),
+    "l4": (ROOT / "results" / "l4", ROOT / "results" / "figures" / "l4", "NVIDIA L4", 300.0),
+}
+DATA, OUT, GPU_NAME, PEAK_GBS, TAG = None, None, None, None, None
 
-T4_PEAK_GBS = 320.0  # NVIDIA T4 datasheet memory bandwidth
-METHOD = "Tesla T4, CUDA 13.0. Median of 20 launches after a 3 s warm-up. Line: mean of forward and reverse passes, band: the two passes."
+
+def method() -> str:
+    return (f"{GPU_NAME}. Median of 20 launches after a 3 s warm-up. "
+            "Line: mean of forward and reverse passes, band: the two passes.")
 
 # Two series per figure at most. Blue and orange stay distinct for common colour-vision
 # deficiencies, and every series also gets its own marker shape and a text label.
@@ -55,7 +68,7 @@ def finish(fig, ax, title: str, filename: str) -> None:
     ax.set_title(title, loc="left", fontsize=13, fontweight="bold")
     ax.grid(True, which="major", color="#dddddd", linewidth=0.8)
     ax.spines[["top", "right"]].set_visible(False)
-    fig.text(0.01, 0.01, METHOD, fontsize=7.5, color=GREY)
+    fig.text(0.01, 0.01, method(), fontsize=7.5, color=GREY)
     fig.tight_layout(rect=(0, 0.04, 1, 1))
     OUT.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT / filename, dpi=200)
@@ -69,7 +82,7 @@ def series(ax, s: pd.DataFrame, y: str, color: str, marker: str, label: str) -> 
 
 
 def plot_q1() -> None:
-    s = summarize(load("sweep_q1_t4.csv"), "q1")
+    s = summarize(load(f"sweep_q1_{TAG}.csv"), "q1")
     for c in ("ms_mean", "ms_min", "ms_max"):
         s[c.replace("ms", "us")] = s[c] * 1000.0
     fig, ax = plt.subplots(figsize=(7, 4))
@@ -83,9 +96,9 @@ def plot_q1() -> None:
 
 
 def plot_q2() -> None:
-    a = summarize(load("sweep_q2a_t4.csv"), "q2a")
-    b = summarize(load("sweep_q2b_t4.csv"), "q2b")
-    n = int(load("sweep_q2a_t4.csv")["N"].iloc[0])
+    a = summarize(load(f"sweep_q2a_{TAG}.csv"), "q2a")
+    b = summarize(load(f"sweep_q2b_{TAG}.csv"), "q2b")
+    n = int(load(f"sweep_q2a_{TAG}.csv")["N"].iloc[0])
     fig, ax = plt.subplots(figsize=(7, 4))
     series(ax, a, "ns", BLUE, "o", "Q2a: batch merge")
     series(ax, b, "ns", ORANGE, "s", "Q2b: batch sort")
@@ -103,7 +116,7 @@ def plot_q2() -> None:
 
 
 def plot_q3() -> None:
-    df = load("sweep_q3_thrust_t4.csv")
+    df = load(f"sweep_q3_thrust_{TAG}.csv")
     k = summarize(df, "q3")
     t = summarize(df, "q3_thrust")
 
@@ -126,17 +139,21 @@ def plot_q3() -> None:
     fig, ax = plt.subplots(figsize=(7, 4))
     series(ax, k, "gbs", BLUE, "o", "Merge Path, partition + merge (ours)")
     series(ax, t, "gbs", ORANGE, "s", "thrust::merge")
-    ax.axhline(T4_PEAK_GBS, color=GREY, linestyle="--", linewidth=1)
-    ax.text(k["d"].min(), T4_PEAK_GBS * 0.96, "T4 datasheet peak, 320 GB/s", color=GREY, fontsize=8, va="top")
+    ax.axhline(PEAK_GBS, color=GREY, linestyle="--", linewidth=1)
+    ax.text(k["d"].min(), PEAK_GBS * 0.96, f"{GPU_NAME} datasheet peak, {PEAK_GBS:.0f} GB/s", color=GREY, fontsize=8, va="top")
     ax.set_xscale("log", base=2)
-    ax.set_ylim(0, T4_PEAK_GBS * 1.08)
+    ax.set_ylim(0, PEAK_GBS * 1.08)
     ax.set_xlabel("d = |A| + |B|")
     ax.set_ylabel("effective bandwidth (GB/s, 8 bytes per element)")
     ax.legend(frameon=False, loc="lower right")
-    finish(fig, ax, "Q3: both reach about 200 GB/s once d is large", "q3_bandwidth_vs_d.png")
+    finish(fig, ax, "Q3: effective bandwidth against the datasheet peak", "q3_bandwidth_vs_d.png")
 
 
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--gpu", choices=sorted(GPUS), default="t4")
+    TAG = ap.parse_args().gpu
+    DATA, OUT, GPU_NAME, PEAK_GBS = GPUS[TAG]
     plot_q1()
     plot_q2()
     plot_q3()
