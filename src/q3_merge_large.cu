@@ -5,8 +5,8 @@
 //   partition_k   (Koshik)    one diag_search per tile boundary -> aSplit[0..numTiles]
 //   mergeLarge_k  (Alejandro) one block per tile, Q3_TILE threads, merges its slice in shared memory
 //
-// --verify is implemented (host reference aSplit). --partition-only and --sweep
-// are still stubs: each reports the missing deliverable and exits with failure.
+// --verify and --sweep are implemented with a host reference aSplit (merge stage
+// only). --partition-only is still a stub: it reports the missing deliverable and fails.
 //
 // File ownership, so 04-02 and 04-03 can run in parallel without merge conflicts:
 //   argv dispatch + merge stage: Alejandro. Partition stage: Koshik.
@@ -15,6 +15,8 @@
 // Build:  make -f Makefile -f q3.mk q3 SM=75   (q3.mk arrives with 04-04)
 //    or:  nvcc -O3 -std=c++17 -lineinfo -arch=sm_75 -Icommon src/q3_merge_large.cu -o q3
 // Usage:  ./q3 [--verify [--quick] | --partition-only | --sweep [--warmup-ms W] [--reverse] [--csv PATH]] [--seed S]
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,6 +28,7 @@
 #include "q3_merge_tile.cuh"
 #include "check.h"
 #include "cpu_ref.h"
+#include "csv_log.h"
 #include "cuda_utils.h"
 #include "data_gen.h"
 
@@ -146,6 +149,108 @@ static int run_verify(bool quick, unsigned seed)
     return fails;
 }
 
+/** @brief Milliseconds since the Unix epoch, to line rows up with an nvidia-smi clock log. */
+static long long unix_ms()
+{
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+/// Largest d the sweep uses: A, B, out and aSplit in 80% of free device memory,
+/// capped at 2^28 so every row gets a full std::merge compare in host RAM.
+static size_t sweep_dmax()
+{
+    size_t freeB = 0, totalB = 0;
+    CUDA_CHECK(cudaMemGetInfo(&freeB, &totalB));
+    const double perElem = 3.0 * sizeof(int) + double(sizeof(split_t)) / Q3_TILE;
+    size_t d = size_t(0.8 * double(freeB) / perElem);
+    const size_t cap = size_t(1) << 28;
+    if (d > cap) d = cap;
+    return d - d % Q3_TILE;
+}
+
+static const char* kQ3Header =
+    "question,d,nA,nB,tile,numTiles,partition_ms,merge_ms,total_ms,naive_ms,"
+    "ns_per_elem_total,warmup_ms,unix_ms,correct";
+
+/**
+ * @brief --sweep: per d, verify once, warm up for warmupMs, then median of 20 launches.
+ *
+ * Only mergeLarge_k is timed for now: aSplit comes from the host reference, so
+ * partition_ms, naive_ms and total_ms are left empty until 04-02 (partition_k,
+ * naiveMerge_k) is integrated. Copies and the host search stay outside the timing.
+ *
+ * @return Number of sizes whose verification failed.
+ */
+static int run_sweep(int warmupMs, bool reverse, const char* csvPath, unsigned seed)
+{
+    std::mt19937 rng(seed);
+    const size_t dMax = sweep_dmax();
+    std::vector<size_t> ds;
+    for (size_t d = size_t(1) << 16; d <= dMax; d <<= 1) ds.push_back(d);
+    for (size_t d : {size_t(3) << 20, size_t(10000000), dMax})
+        if (d <= dMax && std::find(ds.begin(), ds.end(), d) == ds.end()) ds.push_back(d);
+    std::sort(ds.begin(), ds.end());
+    if (reverse) std::reverse(ds.begin(), ds.end());
+
+    std::printf("# dMax %zu (device-memory bound, capped at 2^28 for a full host compare)\n", dMax);
+    std::printf("# aSplit from host reference; partition_k/naiveMerge_k not integrated, their columns empty\n");
+    std::printf("%s\n", kQ3Header);
+    int fails = 0;
+
+    for (size_t d : ds) {
+        const size_t nA = d / 2, nB = d - nA;
+        std::vector<int> A = random_sorted(nA, 1000000, rng), B = random_sorted(nB, 1000000, rng);
+        const std::vector<split_t> split = ref_split(A, B);
+        const size_t numTiles = q3_num_tiles(nA, nB);
+
+        int *dA, *dB, *dOut;
+        split_t* dSplit;
+        CUDA_CHECK(cudaMalloc(&dA, nA * sizeof(int)));
+        CUDA_CHECK(cudaMalloc(&dB, nB * sizeof(int)));
+        CUDA_CHECK(cudaMalloc(&dOut, d * sizeof(int)));
+        CUDA_CHECK(cudaMalloc(&dSplit, split.size() * sizeof(split_t)));
+        CUDA_CHECK(cudaMemcpy(dA, A.data(), nA * sizeof(int), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(dB, B.data(), nB * sizeof(int), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(dSplit, split.data(), split.size() * sizeof(split_t), cudaMemcpyHostToDevice));
+
+        auto merge = [&] { mergeLarge_k<<<unsigned(numTiles), Q3_TILE>>>(dA, nA, dB, nB, dSplit, dOut); };
+
+        // Verify once per d, full compare (d <= 2^28 by construction).
+        merge();
+        CUDA_CHECK_LAUNCH();
+        CUDA_CHECK(cudaDeviceSynchronize());
+        std::vector<int> got(d);
+        CUDA_CHECK(cudaMemcpy(got.data(), dOut, d * sizeof(int), cudaMemcpyDeviceToHost));
+        const bool ok = (got == cpu_merge(A, B));
+        if (!ok) {
+            std::printf("FAIL d=%zu: output differs from std::merge\n", d);
+            ++fails;
+        }
+
+        // Warm-up on elapsed time (as in Q2a), so every d is timed at a sustained clock.
+        const auto t0 = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(warmupMs)) {
+            merge();
+            CUDA_CHECK(cudaDeviceSynchronize());
+        }
+        const float mergeMs = time_kernel_ms(merge);
+
+        char row[512];
+        std::snprintf(row, sizeof row, "q3,%zu,%zu,%zu,%d,%zu,,%.6f,,,,%d,%lld,%d", d, nA, nB, Q3_TILE,
+                      numTiles, mergeMs, warmupMs, unix_ms(), ok ? 1 : 0);
+        std::printf("%s\n", row);
+        std::fflush(stdout);
+        if (csvPath) csv_append(csvPath, kQ3Header, row);
+
+        CUDA_CHECK(cudaFree(dA));
+        CUDA_CHECK(cudaFree(dB));
+        CUDA_CHECK(cudaFree(dOut));
+        CUDA_CHECK(cudaFree(dSplit));
+    }
+    return fails;
+}
+
 // ---- argv dispatch (Alejandro) ----
 
 /// What the command line asked for.
@@ -189,10 +294,8 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "Q3 --partition-only. This deliverable hasn't been implemented yet.\n");
         break;
     case Mode::Sweep:
-        std::fprintf(stderr,
-                     "Q3 --sweep (warmup %d ms%s, csv %s). This deliverable hasn't been implemented yet.\n",
-                     warmupMs, reverse ? ", reverse" : "", csvPath ? csvPath : "none");
-        break;
+        print_device_info();
+        return run_sweep(warmupMs, reverse, csvPath, seed) ? EXIT_FAILURE : EXIT_SUCCESS;
     }
     return EXIT_FAILURE;
 }
