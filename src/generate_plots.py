@@ -274,7 +274,9 @@ def make_fig5():
     ax1.annotate(f"{vs_naive:.2f}× faster\nthan Naive", xy=(100, last["naive_ms"]), xytext=(58, 7.2),
                  arrowprops=dict(arrowstyle="->", color=C_RED, lw=1.3),
                  fontsize=9.5, fontweight="bold", color=C_RED)
-    ax1.annotate(f"{vs_thrust:.2f}× vs Thrust\n(Thrust output unchecked\nin this harness)", xy=(100, last["twostage_ms"]), xytext=(52, 0.85),
+    # The ratio is not printed here: it comes from a harness that does not check Thrust's output,
+    # and the slide quotes the checked unified sweep (1.10x at 100M) beside this figure.
+    ax1.annotate("Thrust output unchecked\nin this harness.\nChecked ratio: slide text", xy=(100, last["twostage_ms"]), xytext=(52, 0.85),
                  arrowprops=dict(arrowstyle="->", color=C_GREEN, lw=1.5),
                  fontsize=9.5, fontweight="bold", color=C_GREEN,
                  bbox=dict(boxstyle="round,pad=0.25", facecolor="#ecfdf5", edgecolor=C_GREEN, lw=0.8))
