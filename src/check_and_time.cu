@@ -19,6 +19,15 @@
  *       The q3 sweep also writes a q3_thrust row per d: thrust::merge on the
  *       same inputs, checked and timed the same way, as a baseline.
  *       Rows are appended to PATH with a provenance header.
+ *
+ *   --method single|b2b|both   (q1, q2a, q2b only; default single)
+ *       A diagnostic for the gap between this harness and the standalone part2
+ *       harness. single is the protocol above. b2b is the standalone protocol:
+ *       the same warm-up, then the mean of 200 back-to-back launches inside one
+ *       event interval (1000 for q1). both measures both on the same d, the same
+ *       buffers and the same GPU session, alternating which one goes first, and
+ *       writes the b2b number as an extra row named <q>_b2b. The kernels and the
+ *       output check are untouched.
  ******************************************************************************/
 
 #define P4_NO_MAIN
@@ -337,6 +346,52 @@ static float medianMs(F launch, int warmupMs) {
     return 0.5f * (t[kReps / 2 - 1] + t[kReps / 2]);
 }
 
+enum Method { SINGLE, B2B, BOTH };
+static Method gMethod = SINGLE;
+
+// The standalone part1/part2 protocol: warm up like medianMs, then time `iters`
+// launches issued back to back inside one event interval and return the mean per launch.
+template <typename F>
+static float meanBackToBackMs(F launch, int warmupMs, int iters) {
+    const auto t0 = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(warmupMs)) {
+        for (int i = 0; i < 10; ++i) launch();
+        testCUDA(cudaDeviceSynchronize());
+    }
+    cudaEvent_t e0, e1;
+    testCUDA(cudaEventCreate(&e0));
+    testCUDA(cudaEventCreate(&e1));
+    testCUDA(cudaEventRecord(e0));
+    for (int i = 0; i < iters; ++i) launch();
+    testCUDA(cudaEventRecord(e1));
+    testCUDA(cudaEventSynchronize(e1));
+    testCUDA(cudaGetLastError());
+    float total = 0.0f;
+    testCUDA(cudaEventElapsedTime(&total, e0, e1));
+    testCUDA(cudaEventDestroy(e0));
+    testCUDA(cudaEventDestroy(e1));
+    return total / iters;
+}
+
+// Returns the value for the main row and sets msB2B (-1 when not measured).
+// single: median of 20 (unchanged default). b2b: the main row holds the b2b mean.
+// both: main row is the single-launch median, msB2B the b2b mean; b2bFirst flips the order.
+template <typename F>
+static float timeWith(F launch, int warmupMs, int b2bIters, bool b2bFirst, float& msB2B) {
+    msB2B = -1.0f;
+    if (gMethod == SINGLE) return medianMs(launch, warmupMs);
+    if (gMethod == B2B) return meanBackToBackMs(launch, warmupMs, b2bIters);
+    float single;
+    if (b2bFirst) {
+        msB2B = meanBackToBackMs(launch, warmupMs, b2bIters);
+        single = medianMs(launch, warmupMs);
+    } else {
+        single = medianMs(launch, warmupMs);
+        msB2B = meanBackToBackMs(launch, warmupMs, b2bIters);
+    }
+    return single;
+}
+
 static FILE* openCsv(const char* path) {
     FILE* probe = fopen(path, "r");
     const bool fresh = (probe == nullptr);
@@ -350,7 +405,12 @@ static FILE* openCsv(const char* path) {
         testCUDA(cudaDriverGetVersion(&drv));
         fprintf(f, "# GPU: %s (sm_%d%d), CUDA runtime %d, driver API %d\n",
                 prop.name, prop.major, prop.minor, CUDART_VERSION, drv);
-        fprintf(f, "# method: per d, back-to-back warm-up, then median of 20 launches, kernel time only\n");
+        if (gMethod == SINGLE)
+            fprintf(f, "# method: per d, back-to-back warm-up, then median of 20 launches, kernel time only\n");
+        else if (gMethod == B2B)
+            fprintf(f, "# method: per d, back-to-back warm-up, then MEAN of back-to-back launches in one event interval (200; 1000 for q1), kernel time only\n");
+        else
+            fprintf(f, "# method: both. Rows named <q>: median of 20 single launches. Rows named <q>_b2b: mean of back-to-back launches in one event interval (200; 1000 for q1). Same d, same buffers, same session, order alternates by d, kernel time only\n");
         fprintf(f, "question,d,N,nA,tpb,blocks,median_ms,ns_per_elem,warmup_ms,unix_ms,correct\n");
     }
     return f;
@@ -384,11 +444,14 @@ static int runSweep(const std::string& q, size_t N, bool reverse, int warmupMs, 
     FILE* f = openCsv(csv);
     bool allOk = true;
 
+    size_t dIndex = 0;
     for (size_t d : ds) {
         const int lenA = (int)(d / 2), lenB = (int)(d - d / 2);
         bool ok = true;
-        float ms = 0.0f;
+        float ms = 0.0f, msB2B = -1.0f;
         int tpb = 0, blocks = 0;
+        const bool b2bFirst = (dIndex++ % 2) == 1;  // alternate the order of the two protocols
+        const int b2bIters = (q == "q1") ? 1000 : 200;
 
         if (q == "q2b") {
             std::uniform_int_distribution<int> dist(0, 1000000);
@@ -399,7 +462,7 @@ static int runSweep(const std::string& q, size_t N, bool reverse, int warmupMs, 
             int *dIn = toDevice(in), *dOut = deviceBuffer(in.size());
             launchQ2b(dIn, dOut, (int)d, (int)N);
             ok = sameAs(toHost(dOut, in.size()), ref, "q2b sweep");
-            ms = medianMs([&] { launchQ2b(dIn, dOut, (int)d, (int)N); }, warmupMs);
+            ms = timeWith([&] { launchQ2b(dIn, dOut, (int)d, (int)N); }, warmupMs, b2bIters, b2bFirst, msB2B);
             const BatchGrid g = batchGrid((int)d, N);
             tpb = g.tpb; blocks = g.blocks;
             testCUDA(cudaFree(dIn)); testCUDA(cudaFree(dOut));
@@ -414,12 +477,12 @@ static int runSweep(const std::string& q, size_t N, bool reverse, int warmupMs, 
             if (q == "q1") {
                 launchQ1(dA, lenA, dB, lenB, dM);
                 ok = sameAs(toHost(dM, d), ref, "q1 sweep");
-                ms = medianMs([&] { launchQ1(dA, lenA, dB, lenB, dM); }, warmupMs);
+                ms = timeWith([&] { launchQ1(dA, lenA, dB, lenB, dM); }, warmupMs, b2bIters, b2bFirst, msB2B);
                 tpb = (int)d; blocks = 1;
             } else if (q == "q2a") {
                 launchQ2a(dA, lenA, dB, lenB, dM, (int)d, (int)N);
                 ok = sameAs(toHost(dM, ref.size()), ref, "q2a sweep");
-                ms = medianMs([&] { launchQ2a(dA, lenA, dB, lenB, dM, (int)d, (int)N); }, warmupMs);
+                ms = timeWith([&] { launchQ2a(dA, lenA, dB, lenB, dM, (int)d, (int)N); }, warmupMs, b2bIters, b2bFirst, msB2B);
                 const BatchGrid g = batchGrid((int)d, N);
                 tpb = g.tpb; blocks = g.blocks;
             } else {
@@ -454,6 +517,8 @@ static int runSweep(const std::string& q, size_t N, bool reverse, int warmupMs, 
         }
         allOk &= ok;
         writeRow(f, q.c_str(), d, N, (q == "q2b") ? 0 : (size_t)lenA, tpb, blocks, ms, warmupMs, ok);
+        if (msB2B >= 0.0f)  // --method both: the same d, buffers and session, timed the standalone way
+            writeRow(f, (q + "_b2b").c_str(), d, N, (q == "q2b") ? 0 : (size_t)lenA, tpb, blocks, msB2B, warmupMs, ok);
     }
     fclose(f);
     return allOk ? 0 : 1;
@@ -476,9 +541,16 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[a], "--warmup-ms") && a + 1 < argc) warmupMs = atoi(argv[++a]);
         else if (!strcmp(argv[a], "--csv") && a + 1 < argc) csv = argv[++a];
         else if (!strcmp(argv[a], "--seed") && a + 1 < argc) seed = (unsigned)strtoul(argv[++a], nullptr, 10);
+        else if (!strcmp(argv[a], "--method") && a + 1 < argc) {
+            const char* m = argv[++a];
+            if (!strcmp(m, "single")) gMethod = SINGLE;
+            else if (!strcmp(m, "b2b")) gMethod = B2B;
+            else if (!strcmp(m, "both")) gMethod = BOTH;
+            else { fprintf(stderr, "--method takes single, b2b or both\n"); return 2; }
+        }
         else {
             fprintf(stderr, "usage: %s --verify [--quick] | --sweep q1|q2a|q2b|q3 [--n N] [--reverse] "
-                            "[--warmup-ms MS] [--csv PATH] [--seed S]\n", argv[0]);
+                            "[--warmup-ms MS] [--csv PATH] [--seed S] [--method single|b2b|both]\n", argv[0]);
             return 2;
         }
     }
