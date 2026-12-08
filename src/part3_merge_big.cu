@@ -393,7 +393,11 @@ bool runScalingStudy(const char* typeName, int bestP, FILE* csv) {
         bool ok2Stg = (hOut == hRef);
         testCUDA(cudaMemcpy(hOut.data(), dM_naive, (size_t)d * sizeof(T), cudaMemcpyDeviceToHost));
         bool okNaive = (hOut == hRef);
-        bool ok = ok2Stg && okNaive;
+        // The Thrust output is checked too, so the Thrust column is a timing of a verified result.
+        testCUDA(cudaMemcpy(hOut.data(), dM_thrust, (size_t)d * sizeof(T), cudaMemcpyDeviceToHost));
+        bool okThrust = (hOut == hRef);
+        if (!okThrust) fprintf(stderr, "thrust::merge output differs from the CPU reference at d=%d\n", d);
+        bool ok = ok2Stg && okNaive && okThrust;
         allPassed &= ok;
 
         double twoStageGBs = (2.0 * d * sizeof(T)) / (twoStageMs * 1e6);
