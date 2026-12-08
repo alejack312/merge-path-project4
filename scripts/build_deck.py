@@ -142,73 +142,81 @@ text(s, x0, 1.25, w0, 2.6, [
 ], size=14, space=10)
 c = card(s, x0, 4.15, w0, 0.95)
 text(s, x0 + 0.15, 4.15, w0 - 0.3, 0.95, [[("11 of 11 ", {"bold": True, "size": 18, "color": ACCENT}),
-     ("int and float tests pass · 2.7 µs at d = 1024", {})]], size=14, anchor=MSO_ANCHOR.MIDDLE)
+     ("tests pass · d = 1024: 2.7 µs (1000 launches averaged), 5.1 µs (one launch alone)", {})]], size=14, anchor=MSO_ANCHOR.MIDDLE)
 notes(s, "Partner A", [
     "Point to the diagonal i = 10 on Figure 1: K = (1, 9), P = (7, 3), intersection (4, 6) gives M[10] = 11.",
     "Why shared memory: the binary search jumps randomly and would break coalescing in global memory.",
-    "__syncthreads() sits outside if (tidx < d) so padded warps cannot deadlock."])
+    "__syncthreads() sits outside if (tidx < d) so padded warps cannot deadlock.",
+    "Two protocols, same kernel: the standalone part1 averages 1000 back-to-back launches (2.7 µs at d = 1024); the unified sweep times each launch alone (5.1 µs, flat from d = 2 to 1024, in 5.12 µs timer steps). A same-session test on a Colab T4 (results/protocol_ab_t4.md) reproduced both numbers by switching the protocol only: 5.8 µs isolated against 2.7 µs back to back at d = 1024. So for Q1 the gap is the timing protocol. That test ran on a T4, not the L4."])
 
 # 2. Part 2a ------------------------------------------------------------------------------
 wide_figure_slide(
-    "Part 2a: packing many small pairs per block keeps every SM busy",
-    "fig2_part2a_batch_merge.png",
-    [("Indexing", "blockDim.x / d pairs per block. gbx·d + tidx = blockIdx.x·blockDim.x + threadIdx.x keeps loads coalesced."),
-     ("Occupancy", "512 or 768 threads per block fill the 1536-thread SM (238–248 GB/s). d = 1024 reaches 66.7% (207 GB/s)."),
-     ("L2 cache", "Up to d = 100 the batch (≤ 40 MB) fits in the 48 MB L2 and reaches 540 GB/s.")],
+    "Part 2a: 50,000 small merges per launch",
+    "fig2_part2a_l4.png",
+    [("Indexing", "blockDim.x / d pairs per block. gbx·d + tidx = blockIdx.x·blockDim.x + threadIdx.x."),
+     ("Result", "Effective throughput peaks near 370 GB/s at d = 64 and falls to about 175 GB/s at d = 1024 (8 logical bytes per output)."),
+     ("Caveat", "Above 300 GB/s for d = 16–100. A short-burst harness read 540 GB/s; on a T4, warm-up length reproduced such a gap.")],
     "Partner A", [
-        "One block per 16-element pair would leave the SMs idle, so we pack pairs. Cite the coalescing identity.",
-        "Left of Figure 2: the occupancy drop at d = 1024 (1024 / 1536 = 66.7%).",
-        "Right of Figure 2: the 540 GB/s plateau while the batch fits in L2, then linear DRAM scaling from d = 128 (51.2 MB).",
-        "All pairs in a batch share one |A_i| and |B_i| (the kernel's input contract)."])
+        "One block per 16-element pair would leave most threads idle, so we pack blockDim.x / d pairs into a block. Cite the coalescing identity: it concerns output positions.",
+        "Left of the figure: effective throughput in GB/s using 8 bytes per output element (read 4, write 4). It is a logical byte count, not a DRAM counter, so a value above 300 GB/s is possible without contradicting the datasheet.",
+        "Throughput rises to about 370 GB/s at d = 64 and falls from d = 128. We saw this, we did not profile it. Candidate explanations to test: L2 reuse across the repeated launches, block size and occupancy. We have no counters for either.",
+        "Discrepancy to state if asked: the Dec 6 part2 harness (mean of 200 back-to-back launches) measured 532 to 540 GB/s at d = 16 to 64 with N = 50,000. The later sweep (median of single launches) gives 333 to 373 GB/s. The kernel source is the same apart from comments and guards. For d >= 256 the later sweep is 8 to 11% slower. A same-session test on a Colab T4 (results/protocol_ab_t4.md) found that the timing protocol accounts for only 2 to 4 µs per launch, so it does not explain a 1.4x gap at d = 16 to 100. Even with the same back-to-back protocol, the unified harness was 1.4x to 1.5x slower than the standalone one there on the T4. A second T4 test (results/bisect_t4.md) changed only the warm-up length. With no warm-up the unified harness matched the standalone one at d = 16 to 128 (ratio 0.99 to 1.09). With a 3 s warm-up it was 1.3x to 1.6x slower, and the logged SM clock fell from about 1590 to about 1065 MHz at about 66 W. So the two harnesses read different GPU states: boost clock after a short burst, a power-capped sustained clock after 3 s. We did not lock the clocks, and we have not run this on the L4. Also untested: input generation and the buffers allocated.",
+        "All pairs in a batch share one |A_i| and |B_i| (the kernel's input contract). Every row of this sweep was checked against std::merge."])
 
 # 3. Part 2b ------------------------------------------------------------------------------
 wide_figure_slide(
-    "Part 2b: sorting entirely in shared memory reaches 384× over std::sort",
-    "fig3_part2b_sort_and_pipeline.png",
-    [("On-chip sort", "One coalesced load, all ⌈log₂ d⌉ merge passes in double-buffered shared memory, one coalesced write."),
-     ("Kernel", "Peak 384× (float) over CPU std::sort and 19.6 B elements/s at d = 16."),
-     ("256 MB pipeline", "Pinned memory with 8 streams: 62.0 → 15.0 ms (4.1×). Mapped, one pass: 13.3 ms.")],
+    "Part 2b: on-chip batched sort and the 256 MB pipeline",
+    "fig3_part2b_l4.png",
+    [("On-chip sort", "One load, all ⌈log₂ d⌉ merge passes in double-buffered shared memory, one write."),
+     ("Kernel time", "Same kernel, two L4 sessions: the later is 5% (d = 1024) to 40% (d = 16) slower. T4 test: warm-up and clock state."),
+     ("Pipeline", "One session, 256 MB: pageable 62.0 ms, pinned 25.2, pinned + 8 streams 15.0 (4.1×), mapped 13.3, unified faults 86.8.")],
     "Partner A", [
-        "Loading once into shared memory beats launching log2(d) separate kernels.",
-        "The bumps at d = 100 and 500 come from block sizes that are not a multiple of 32.",
-        "Walk down the right chart: raw unified memory faults (86.8 ms), pinned + 8 breadth-first streams 4.12×.",
-        "Hook for slide 6: mapped memory wins here only because the sort crosses PCIe once. Hand over to Partner B."])
+        "The kernel loads each array once, runs all bottom-up passes in shared memory and writes once. That is the design. We did not run a multi-launch version, so we do not report the benefit.",
+        "Left chart: the same sort kernel on the same L4 in two sessions. The Dec 6 session (part2 harness) averages 200 back-to-back launches. The later session (unified sweep) times single launches after a 3 s warm-up. The later one is slower by 1.05x at d = 1024 to 1.40x at d = 16. The kernel source is identical apart from comments and guards. We have not isolated the cause. A same-session test on a Colab T4 (results/protocol_ab_t4.md) shows the timing protocol accounts for 2 to 4 µs per launch and not for this gap: with the same protocol, the unified harness was 1.3x to 1.5x slower than the standalone one at d = 16 to 100 and 5 to 7% faster at d >= 512. A second T4 test (results/bisect_t4.md) changed only the warm-up length and reproduced the gap: no warm-up matched the standalone harness at d = 16 to 128, a 3 s warm-up was 1.3x to 1.6x slower, and the SM clock fell from about 1590 to about 1065 MHz at about 66 W. We did not lock the clocks, and we have not run this on the L4.",
+        "CPU comparison from the Dec 6 session (16.7M elements, serial std::sort timed with clock(), kernel time only, no copies): up to 363.8x for int and 383.7x for float, with 19.6 billion elements/s at d = 16 in the same table. Say what it is: a kernel-only ratio against one CPU thread.",
+        "The step at d = 512 to 513 (0.127 to 0.146 ns per element in the later session) coincides with the block size changing from 512 to 513 threads. In the Dec 6 run, d = 100 and d = 500 are also slightly slower than their power-of-two neighbours. Partial warps and tail divergence are candidate explanations. We did not test them.",
+        "Right chart (one session, every row checked against the reference, not repeated): pageable 62.0, pinned 25.2, pinned with 8 breadth-first streams 15.0, mapped 13.3, unified with prefetch 37.5, unified with page faults 86.8 ms. The large gaps are unlikely to be noise. The order of the close pair (mapped 13.3, streams 15.0) was not rechecked: in Part 3, the mapped and pinned order flipped between two L4 sessions. Overlap of copies with compute and avoiding the staging copy are the usual explanations. We did not trace them with Nsight Systems.",
+        "Hand over to Partner B."])
 
 # 4. Part 3 architecture ------------------------------------------------------------------
 wide_figure_slide(
-    "Part 3: two kernels split a large merge evenly, and partitioning costs 0.7%",
+    "Part 3: two kernels, and partitioning costs 0.7% at 100M",
     "fig4_part3_tuning_stages.png",
-    [("Stage 1", "partitionBig_k finds P + 1 cut diagonals on 128-byte aligned chunks: exact load balance, no atomics."),
-     ("Stage 2", "mergeBig_k slides a 1280-element window: 256 threads × 5 outputs, 15 KB shared, 6 blocks per SM."),
-     ("Tuning", "P = 116 = 2 × 58 SMs is fastest (0.712 ms at 20M), but 58 to 348 blocks are within 1%. Odd K = 5 avoids bank conflicts.")],
+    [("Stage 1", "partitionBig_k finds P + 1 cut diagonals on 32-element-aligned chunks: equal output chunks, no atomics."),
+     ("Stage 2", "mergeBig_k: 1280-element window, 256 threads × 5 outputs, 15 KB shared, up to 6 blocks/SM (computed)."),
+     ("Tuning", "P = 116 is fastest (0.712 ms at 20M), but 58 to 348 blocks are within 1%. K = 5 is odd: gcd(5, 32) = 1.")],
     "Partner B", [
         "No synchronization between blocks inside one kernel, hence two kernels (Green et al.).",
-        "Z = 256, K = 5: 6 blocks × 15 KB = 90 KB ≤ 100 KB per SM gives full occupancy; gcd(5, 32) = 1 means no bank conflicts.",
-        "K = 4 and K = 5 tie at 20M because the kernel is bound by DRAM bandwidth.",
-        "Right chart: stage 1 is 0.7% of runtime at 100M."])
+        "Z = 256, K = 5: 6 blocks × 15 KB = 90 KB fits in 100 KB, and 6 × 256 = 1536 threads. That is arithmetic from the code and the device limits. We did not measure achieved occupancy.",
+        "gcd(5, 32) = 1 means the 32 lanes of a warp store to 32 different banks by the index formula. We did not read a bank-conflict counter.",
+        "K = 4 and K = 5 give 0.7065 and 0.7152 ms at 20M with P = 232, a 1.2% difference. We did not measure the reason, and raw repeats are not saved, so we do not rank them.",
+        "Right chart: stage 1 is about 0.7% of the time at 100M. Q: why P + 1 cuts? Each of P blocks needs a start and an end."])
 
 # 5. Part 3 scaling -----------------------------------------------------------------------
 wide_figure_slide(
-    "Part 3: the merge scales linearly at about 240 GB/s and beats thrust::merge above 10M",
+    "Part 3: linear scaling at about 240 GB/s, ahead of thrust::merge in the checked sweep",
     "fig5_part3_scaling_thrust.png",
-    [("Linear in d", "100M elements in 3.35 ms (int) and 3.32 ms (float): both 32-bit, both bound by DRAM bandwidth."),
-     ("vs. naive", "2.4× to 2.6× faster than one global binary search per output (8.03 ms int, 8.78 ms float at 100M)."),
-     ("vs. Thrust", "1.11× faster than CUB-backed thrust::merge at 100M (3.35 vs 3.71 ms), 1.02× at 10M.")],
+    [("Linear in d", "100M elements in 3.35 ms (int) and 3.32 ms (float): both 32-bit types take the same time."),
+     ("vs. naive", "2.4× to 2.6× faster than one global binary search per output (8.0 ms int, 8.8 ms float at 100M)."),
+     ("vs. Thrust", "Checked sweep: 1.10× at 100M (3.45 vs 3.81 ms), 1.27× at 10M. Ahead at all 16 sizes tested.")],
     "Partner B", [
-        "2012 vs. 2026: Green et al. beat Thrust v1.3 by 10× because Thrust had no Merge Path then. CUDA 13 Thrust uses CUB's Merge Path.",
-        "At 2M to 5M the data fits in the 48 MB L2 and Thrust wins in the part3 harness: 0.056 ms against 0.081 ms at 5M. Our single-kernel Q3 sweep wins at every size (0.066 vs 0.140 ms at 4M), so name the harness if asked.",
-        "CPU speedup flattens past 20M while the GPU stays linear."])
+        "2012 vs. 2026: Green et al. report beating Thrust of that time by about 10×. We have not inspected which algorithm the installed CUDA 13 Thrust dispatches to, so we do not claim it uses Merge Path.",
+        "The Thrust comparison on this slide comes from the unified sweep (check_and_time), which compares both outputs with std::merge on every row and uses 20 median launches. It was run twice (forward and reverse order): the ratio is 1.09 to 1.11 from 67M up.",
+        "The separate part3 harness measured Thrust faster at 2M and 5M (0.056 against 0.081 ms at 5M). It did not check Thrust's output when the L4 numbers were taken; a check was added afterwards and run on a T4 only (results/thrust_check_t4.md): Thrust matched std::merge at all 22 scaling rows, int and float. The two harnesses use different timing and block counts, so name the harness if asked. We did not isolate the reason for the disagreement.",
+        "The T4 unified sweep, taken on a different commit and block count, has Thrust ahead at 100M. We report that as an observation and do not diagnose it."])
 
 # 6. Memory placement ---------------------------------------------------------------------
 wide_figure_slide(
-    "Part 3: pinned memory wins end to end, while mapped memory is 186× slower for the naive merge",
+    "Part 3: mapped and pinned traded places between runs; naive on mapped memory was 114× slower",
     "fig6_part3_memory_placement.png",
-    [("Pinned", "20M floats end to end in 13.2 ms: 2.6× faster than pageable (34.4 ms)."),
-     ("Mapped", "Naive merge on mapped memory: 133 ms, because every binary-search probe crosses PCIe."),
-     ("vs. Thrust", "Right chart: we lose only from 2M to 5M, where both inputs and the output fit in the 48 MB L2.")],
+    [("Host-resident", "20M floats with transfers. Run 2: mapped 11.3, pinned 13.2, pageable 34.4 ms. Run 1: 15.8, 13.3, 42.7."),
+     ("Naive kernel", "mapped vs resident: 133 vs 1.16 ms (114×); run 1: 166×. Cause untested."),
+     ("vs. Thrust", "Right: Thrust ahead at 2M and 5M in this harness. The checked unified sweep has ours ahead everywhere.")],
     "Partner B", [
-        "Close the loop from slide 3: mapped memory helped the one-pass sort, and collapses under repeated uncoalesced probes.",
-        "This is the course rule: use mapped memory rarely.",
+        "The chart is run 2 (the L4 run after the Dec 6 one): mapped 11.255 ms, pinned 13.227 ms, pageable 34.442 ms for the same two-stage merge. Run 1 (Dec 6 notebook): mapped 15.754, pinned 13.267, pageable 42.738 ms. The kernels are identical between the runs, yet mapped and pinned swapped places and pageable moved by 19%. So do not claim that either wins. Say that host-memory timings varied between sessions by up to about 30%, and that we did not find out why.",
+        "The 114× compares the same naive kernel on resident and on mapped memory (1.163 against 132.885 ms). Run 1 gave 192.142 against 1.155 ms (166×). The 265× and 186× figures compare naive-mapped with two-stage-resident, which changes both the algorithm and the placement, so we do not use them.",
+        "We did not measure PCIe traffic or per-probe latency. Say: the gap is consistent with host-memory access, and we did not isolate it.",
+        "Each mode checks its output against the reference. The mapped and pinned modes reuse one host buffer, so a stale correct value could pass in principle. Say so if asked.",
         "Transition to the editor: we will now briefly walk through the key kernels in our source code."])
 
 OUT.parent.mkdir(parents=True, exist_ok=True)

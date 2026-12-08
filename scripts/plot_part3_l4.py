@@ -84,8 +84,8 @@ def make_fig6(scal, mem, colors):
     ax1.set_yscale("log")
     for i, v in enumerate(vals):
         ax1.text(i, v * 1.15, f"{v:.1f}" if v >= 1 else f"{v:.3f}", ha="center", fontsize=8.5, fontweight="bold")
-    slowdown = vals[5] / vals[0]
-    ax1.annotate(f"{slowdown:.0f}× slower\nthan two-stage (VRAM)", xy=(5, vals[5]), xytext=(2.4, 120),
+    slowdown = vals[5] / vals[1]  # same naive kernel: mapped vs resident
+    ax1.annotate(f"{slowdown:.0f}× slower than the\nsame naive kernel in VRAM", xy=(5, vals[5]), xytext=(2.0, 120),
                  arrowprops=dict(arrowstyle="->", color=C_RED, lw=1.5),
                  fontsize=9.2, fontweight="bold", color=C_RED)
     ax1.text(0.03, 0.94, f"Pinned E2E is {vals[4] / vals[2]:.2f}× faster\nthan Pageable E2E",
@@ -102,7 +102,7 @@ def make_fig6(scal, mem, colors):
         ax2.plot(s["d"] / 1e6, s["vs_thrust"], mk, color=c, lw=2.2, label=t)
     ax2.axhline(1.0, color=C_GRAY, lw=1.2)
     ax2.axvspan(1.5, 7, color=C_ORANGE, alpha=0.12)
-    ax2.text(3.2, 1.33, "fits in\n48 MB L2", ha="center", fontsize=8.8, color=C_ORANGE, fontweight="bold")
+    ax2.text(3.2, 1.33, "Thrust faster\nat 2M and 5M", ha="center", fontsize=8.8, color=C_ORANGE, fontweight="bold")
     ax2.set_xscale("log")
     ax2.set_xlabel("Total Merged Size d (Millions, log scale)")
     ax2.set_ylabel("Thrust time / two-stage time (×)")
