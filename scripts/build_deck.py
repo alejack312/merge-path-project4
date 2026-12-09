@@ -192,7 +192,7 @@ wide_figure_slide(
     "fig2_part2a_l4.png",
     [("Indexing", "blockDim.x / d pairs per block. gbx·d + tidx = blockIdx.x·blockDim.x + threadIdx.x."),
      ("Result", "Effective throughput peaks near 370 GB/s at d = 64 and falls to about 175 GB/s at d = 1024 (8 logical bytes per output)."),
-     ("Caveat", "Above 300 GB/s for d = 16–100. A short-burst harness read 540 GB/s; on a T4, warm-up length reproduced such a gap.")],
+     ("Caveat", "A short burst of launches read 540 GB/s at small d. On a T4, warm-up length alone reproduced a gap of that size.")],
     "Partner A", [
         "One block per 16-element pair would leave most threads idle, so we pack blockDim.x / d pairs into a block. Cite the coalescing identity: it concerns output positions.",
         "Left of the figure: effective throughput in GB/s using 8 bytes per output element (read 4, write 4). It is a logical byte count, not a DRAM counter, so a value above 300 GB/s is possible without contradicting the datasheet.",
