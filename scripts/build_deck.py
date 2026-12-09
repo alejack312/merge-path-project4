@@ -256,6 +256,14 @@ wide_figure_slide(
         "Each mode checks its output against the reference. The mapped and pinned modes reuse one host buffer, so a stale correct value could pass in principle. Say so if asked.",
         "Transition to the editor: we will now briefly walk through the key kernels in our source code."])
 
+# 7. Thank you / questions ----------------------------------------------------------------
+s = slide(DARK)
+text(s, 0.6, 1.7, 8.8, 1.1, ["Thank you"], size=40, color=WHITE, font=HEAD, bold=True, align=PP_ALIGN.CENTER)
+text(s, 0.6, 2.8, 8.8, 0.6, ["Questions?"], size=24, color=RGBColor(0xC9, 0xD6, 0xE3), align=PP_ALIGN.CENTER)
+text(s, 0.6, 4.55, 8.8, 0.5, ["Koshik Seeburrun and Alejandro Jackson · Sorbonne Université, M2 HPCA"],
+     size=14, color=RGBColor(0x9F, 0xB0, 0xC2), align=PP_ALIGN.CENTER)
+notes(s, "Both", ["Q&A: whoever spoke less takes the first question."])
+
 OUT.parent.mkdir(parents=True, exist_ok=True)
 prs.save(OUT)
 print(f"wrote {OUT}")
