@@ -129,6 +129,43 @@ notes(s, "Partner A", [
     "Goal in one sentence: implement and tune GPU Merge Path (Green et al., 2012) in three regimes on an NVIDIA L4.",
     "Flag the three hardware numbers that drive every design choice: 58 SMs, 1536 threads per SM, 48 MB L2."])
 
+# Background: L4, the paper, and the techniques behind every later slide -------------------
+s = slide()
+title(s, "Background: Merge Path on an NVIDIA L4, and why we chose our parameters")
+card(s, 0.5, 1.2, 3.75, 4.05)
+spec = [
+    ("58 SMs", "Part 3 block count P swept in multiples of 58."),
+    ("1536 threads / SM", "Part 2: 512-thread blocks, 3 per SM. Part 3: 256 threads, 6 per SM."),
+    ("100 KB shared / SM", "Part 3 window: 1280 elements = 15 KB; 6 blocks use 90 KB."),
+    ("32 shared-memory banks", "Part 3: K = 5 outputs per thread; odd stride, so 32 lanes hit 32 banks."),
+    ("48 MB L2", "Part 2a batches up to d = 100 (40 MB) fit in L2. Not profiled."),
+    ("300 GB/s DRAM", "Merging does one compare per element moved: bandwidth-bound."),
+]
+text(s, 0.65, 1.28, 3.45, 0.4, [[("NVIDIA L4 (sm_89) → our choices", {"bold": True, "color": ACCENT})]], size=13, space=0)
+text(s, 0.65, 1.7, 3.45, 3.5, [[(k + ". ", {"bold": True}), (v, {})] for k, v in spec], size=10.5, space=5)
+concepts = [
+    ("Merge Path (Green et al., 2012)", "A merge is a path through the A × B grid. Diagonal i holds output i, so one binary search on it gives a thread its start: no locks."),
+    ("The paper's GPU scheme (Part 3)", "Partition (P + 1 diagonal searches, equal output per block), then each block merges through shared-memory windows. Two kernels: blocks cannot sync in one."),
+    ("Shared memory", "Binary search jumps around, so we load A and B on-chip with coalesced reads, search there, then write. Part 2b runs every sort pass in shared memory."),
+    ("Coalescing", "Thread k touches address k, so a warp's 32 accesses combine into few 128-byte transactions. Part 3 chunks start on 32-element boundaries."),
+    ("Pinned host memory", "cudaHostAlloc pages cannot be swapped out, so the GPU copies them directly. Part 2b, 256 MB: pageable 62.0 ms, pinned 25.2 ms."),
+    ("Streams", "8 streams, breadth-first: all copies in, all sorts, all copies out, so copies can overlap sorting. Part 2b: 15.0 ms, 4.1× faster than pageable."),
+]
+cw, ch, gx, gy = 2.5, 1.27, 0.12, 0.12
+for i, (k, v) in enumerate(concepts):
+    cx, cy = 4.45 + (i % 2) * (cw + gx), 1.2 + (i // 2) * (ch + gy)
+    card(s, cx, cy, cw, ch, fill=WHITE).line.color.rgb = TINT
+    text(s, cx + 0.08, cy + 0.05, cw - 0.16, ch - 0.1,
+         [[(k, {"bold": True, "color": ACCENT})], v], size=10, space=2)
+notes(s, "Koshik", [
+    "Purpose: the theory every result slide relies on, said once here so the result slides can stay on the data.",
+    "Left card: each L4 limit and the parameter it drove. The Part 2 and Part 3 occupancy figures (3 × 512 and 6 × 256 = 1536 threads; 6 × 15 KB = 90 KB of 100 KB) are arithmetic from the code and the device limits, not measured occupancy.",
+    "P: the code sweeps P in multiples of 58 and keeps the fastest. At 20M, 58 to 348 blocks are within 1% of each other (slide on Part 3 tuning).",
+    "L2: 2 × 50,000 × 100 × 4 bytes = 40 MB fits in 48 MB; at d = 128 it is 51.2 MB and does not. This is a candidate reason for throughput above 300 GB/s at small d. We did not read cache counters.",
+    "Paper: Green, McColl & Bader (2012) split the GPU merge into a partitioning stage and a merging stage, as the course brief also says. Our partitionBig_k is the partitioning stage (one binary search per cut diagonal) and mergeBig_k is the windowed shared-memory merge.",
+    "Pinned and streams numbers are from one L4 session of the Part 2b pipeline. Avoiding the staging copy (pinned) and overlapping copies with compute (streams) are the usual explanations. We did not trace them with Nsight Systems.",
+    "All pairs in a Part 2a batch share one |A_i|, |B_i|: it extends Part 1's interface directly. Per-pair splits would need a length array and offsets in 2a only."])
+
 # 1. Part 1 -------------------------------------------------------------------------------
 s = slide()
 title(s, "Part 1: each thread finds its output with one diagonal binary search")
