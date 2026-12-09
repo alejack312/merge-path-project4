@@ -2,6 +2,19 @@
  * Project 4 — Verification and timing harness for the kernels in
  * part1_merge_small.cu, part2_batch_merge_sort.cu and part3_merge_big.cu.
  *
+ * Main functions: main (argument parsing), runVerify (edge-case checks), runSweep
+ * (timed sweeps over d), plus the launchers and the timing helpers medianMs,
+ * meanBackToBackMs and timeWith.
+ *
+ * Dependencies: the three part files above (and through them common.cuh and timer.h),
+ * Thrust for the q3_thrust baseline, and the C++ standard library.
+ *
+ * Build / run: make ARCH=sm_89, then run the check_and_time binary with the options below,
+ * e.g. `check_and_time --verify --quick` or `check_and_time --sweep q3 --csv q3.csv`.
+ * Exit code: 0 on success, 1 if any output was wrong, 2 on a usage error.
+ *
+ * @author Koshik Seeburrun, Alejandro Jackson
+ *
  * The part files are included with P4_NO_MAIN, so this file reuses the exact
  * kernels the experiments time. It adds two things the experiments lack:
  *
@@ -39,19 +52,47 @@
 #include <cstring>
 #include <string>
 
-// ---------------------------------------------------------------------------
-// Test data: two sorted int arrays with a chosen key pattern
-// ---------------------------------------------------------------------------
+/**
+ * Key pattern of the generated test data: two sorted int arrays with a chosen key pattern.
+ *
+ * WIDE is random keys in a wide range for both arrays. DUPS is keys in [0, 3] (heavy
+ * duplicates, tests that A wins ties). A_BELOW_B puts every A key below every B key;
+ * B_BELOW_A puts every B key below every A key.
+ */
 enum KeyMode { WIDE = 0, DUPS = 1, A_BELOW_B = 2, B_BELOW_A = 3 };
+/// Display names of the KeyMode values, indexed by KeyMode, used in failure messages.
 static const char* kModeName[] = {"wide", "dups", "A<B", "B<A"};
 
+/**
+ * Fills v[off .. off+len) with random keys in [lo, hi] and sorts that range ascending.
+ *
+ * @param v    [in,out] Host vector; must hold at least off + len elements.
+ * @param off  [in]     First index of the range, >= 0.
+ * @param len  [in]     Number of elements in the range, >= 0.
+ * @param lo   [in]     Smallest key, inclusive.
+ * @param hi   [in]     Largest key, inclusive; must satisfy lo <= hi.
+ * @param rng  [in,out] Random engine; its state advances.
+ */
 static void fillSorted(std::vector<int>& v, size_t off, size_t len, int lo, int hi, std::mt19937& rng) {
     std::uniform_int_distribution<int> dist(lo, hi);
     for (size_t i = 0; i < len; ++i) v[off + i] = dist(rng);
     std::sort(v.begin() + off, v.begin() + off + len);
 }
 
-// Fills N pairs (A_i, B_i) laid out contiguously with stride lenA and lenB.
+/**
+ * Fills N pairs (A_i, B_i) laid out contiguously with stride lenA and lenB.
+ *
+ * Each A_i and B_i is sorted on its own. The key ranges follow the mode: 2000001 is the
+ * lower bound of the shifted array, above the 1,000,000-wide range of the other one.
+ *
+ * @param A     [out]    Resized to N * lenA; A_i starts at i * lenA.
+ * @param B     [out]    Resized to N * lenB; B_i starts at i * lenB.
+ * @param N     [in]     Number of pairs, >= 0.
+ * @param lenA  [in]     Length of each A_i, >= 0.
+ * @param lenB  [in]     Length of each B_i, >= 0.
+ * @param m     [in]     Key pattern, see KeyMode.
+ * @param rng   [in,out] Random engine; its state advances.
+ */
 static void makePairs(std::vector<int>& A, std::vector<int>& B, size_t N, int lenA, int lenB,
                       KeyMode m, std::mt19937& rng) {
     A.assign(N * lenA, 0);
@@ -64,6 +105,15 @@ static void makePairs(std::vector<int>& A, std::vector<int>& B, size_t N, int le
     }
 }
 
+/**
+ * Copies a host vector to a new device buffer.
+ *
+ * @tparam T  Element type; must be trivially copyable.
+ * @param h  [in] Host data; may be empty.
+ * @return Device pointer the caller must cudaFree; at least one element is allocated even
+ *         for an empty vector so the pointer is never null.
+ * @warning Exits through testCUDA on a CUDA error.
+ */
 template <typename T>
 static T* toDevice(const std::vector<T>& h) {
     T* d = nullptr;
@@ -72,9 +122,18 @@ static T* toDevice(const std::vector<T>& h) {
     return d;
 }
 
-// Every device buffer starts filled with kSentinel (-1, all bytes 0xFF). Test keys are
-// never negative, so an output slot the kernel failed to write cannot match the reference.
+/// Value of every int in a fresh deviceBuffer (-1, all bytes 0xFF), outside the key range.
 static const int kSentinel = -1;
+/**
+ * Allocates a device int buffer filled with kSentinel.
+ *
+ * Every device buffer starts filled with kSentinel (-1, all bytes 0xFF). Test keys are
+ * never negative, so an output slot the kernel failed to write cannot match the reference.
+ *
+ * @param n  [in] Number of ints, >= 0; at least one is allocated.
+ * @return Device pointer the caller must cudaFree.
+ * @warning Exits through testCUDA on a CUDA error.
+ */
 static int* deviceBuffer(size_t n) {
     int* d = nullptr;
     testCUDA(cudaMalloc(&d, std::max<size_t>(1, n) * sizeof(int)));
@@ -82,13 +141,30 @@ static int* deviceBuffer(size_t n) {
     return d;
 }
 
+/**
+ * Copies n ints from a device buffer into a new host vector.
+ *
+ * @param d  [in] Device pointer to at least n ints.
+ * @param n  [in] Number of elements, >= 0 (0 performs no copy).
+ * @return Host vector of n ints.
+ * @warning Exits through testCUDA on a CUDA error.
+ */
 static std::vector<int> toHost(const int* d, size_t n) {
     std::vector<int> h(n);
     if (n) testCUDA(cudaMemcpy(h.data(), d, n * sizeof(int), cudaMemcpyDeviceToHost));
     return h;
 }
 
-// Reports the first mismatch, so a failure names the element that went wrong.
+/**
+ * Compares got with ref element by element and reports the first mismatch, so a failure
+ * names the element that went wrong.
+ *
+ * @param got   [in] Output under test; must hold at least ref.size() elements.
+ * @param ref   [in] CPU reference output.
+ * @param what  [in] Label printed with a failure (case name and parameters).
+ * @return true if the first ref.size() elements are equal.
+ * @note Prints one FAIL line to stdout on a mismatch.
+ */
 static bool sameAs(const std::vector<int>& got, const std::vector<int>& ref, const char* what) {
     for (size_t i = 0; i < ref.size(); ++i) {
         if (got[i] != ref[i]) {
@@ -102,31 +178,89 @@ static bool sameAs(const std::vector<int>& got, const std::vector<int>& ref, con
 // ---------------------------------------------------------------------------
 // Launchers: the same grid, block and shared-memory choices the part files use
 // ---------------------------------------------------------------------------
+/**
+ * Launches the single-block merge (Q1) with the grid, block and shared memory the part
+ * file uses: one block of d threads and d * sizeof(int) bytes of dynamic shared memory.
+ *
+ * @param dA    [in]  Sorted device array A.
+ * @param lenA  [in]  Length of A, >= 0.
+ * @param dB    [in]  Sorted device array B.
+ * @param lenB  [in]  Length of B, >= 0.
+ * @param dM    [out] Device output of lenA + lenB elements.
+ * @pre 1 <= lenA + lenB <= 1024, the maximum threads per block.
+ * @note Asynchronous; the caller checks cudaGetLastError and synchronizes.
+ */
 static void launchQ1(const int* dA, int lenA, const int* dB, int lenB, int* dM) {
     const int d = lenA + lenB;
     mergeSmall_k<int><<<1, d, d * sizeof(int)>>>(dA, lenA, dB, lenB, dM);
 }
 
+/// Launch shape of a batched kernel: threads per block and number of blocks.
 struct BatchGrid { int tpb, blocks; };
+/**
+ * Computes the launch shape for N pairs of total size d, the same way the part files do.
+ *
+ * The block holds tpb / d pairs (pairs per block), and the grid is the ceiling of
+ * N divided by that, so every pair is covered.
+ *
+ * @param d  [in] Merged length of one pair, >= 1.
+ * @param N  [in] Number of pairs, >= 1.
+ * @return Threads per block (from chooseBatchBlockSize) and block count.
+ */
 static BatchGrid batchGrid(int d, size_t N) {
     const int tpb = chooseBatchBlockSize(d);
     const int ppb = tpb / d;
     return {tpb, (int)((N + ppb - 1) / ppb)};
 }
 
+/**
+ * Launches the batched small merge (Q2a) over N pairs with batchGrid() and
+ * tpb * sizeof(int) bytes of dynamic shared memory.
+ *
+ * @param dA    [in]  N arrays A_i of lenA ints, contiguous.
+ * @param lenA  [in]  Length of each A_i, >= 0.
+ * @param dB    [in]  N arrays B_i of lenB ints, contiguous.
+ * @param lenB  [in]  Length of each B_i, >= 0.
+ * @param dM    [out] N merged arrays of d ints, contiguous.
+ * @param d     [in]  lenA + lenB, >= 1.
+ * @param N     [in]  Number of pairs, >= 1.
+ * @note Asynchronous; the caller checks cudaGetLastError and synchronizes.
+ */
 static void launchQ2a(const int* dA, int lenA, const int* dB, int lenB, int* dM, int d, int N) {
     const BatchGrid g = batchGrid(d, N);
     mergeSmallBatch_k<int><<<g.blocks, g.tpb, (size_t)g.tpb * sizeof(int)>>>(dA, lenA, dB, lenB, dM, d, N);
 }
 
+/**
+ * Launches the batched small sort (Q2b) over N arrays with batchGrid() and
+ * 2 * tpb * sizeof(int) bytes of dynamic shared memory.
+ *
+ * @param dIn   [in]  N unsorted arrays of d ints, contiguous.
+ * @param dOut  [out] N sorted arrays of d ints, contiguous.
+ * @param d     [in]  Length of each array, >= 1.
+ * @param N     [in]  Number of arrays, >= 1.
+ * @note Asynchronous; the caller checks cudaGetLastError and synchronizes.
+ */
 static void launchQ2b(const int* dIn, int* dOut, int d, int N) {
     const BatchGrid g = batchGrid(d, N);
     sortSmallBatch_k<int><<<g.blocks, g.tpb, (size_t)2 * g.tpb * sizeof(int)>>>(dIn, dOut, d, N);
 }
 
-// Q3 uses P = 4 x SM count, the best block count Experiment 1 found on the T4 and L4.
+/// Q3 threads per block Z and elements per thread K, as in runScalingStudy (W = Z * K).
 static constexpr int kZ = 256, kK = 5;
+/// Q3 launch plan: Stage 2 block count P, chunk size and Stage 1 block count.
 struct Q3Plan { int P, chunk, partBlocks; };
+/**
+ * Builds the Q3 launch plan for a merge of n elements.
+ *
+ * Q3 uses P = 4 x SM count, the best block count Experiment 1 found on the T4 and L4.
+ * The chunk is rounded up to a multiple of 32 elements (128 bytes), and partBlocks covers
+ * P + 1 cut points at 128 threads per block.
+ *
+ * @param n  [in] Total merged length, >= 1.
+ * @return The plan for device 0.
+ * @warning Exits through testCUDA on a CUDA error.
+ */
 static Q3Plan q3Plan(int n) {
     int sms = 0;
     testCUDA(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0));
@@ -135,10 +269,34 @@ static Q3Plan q3Plan(int n) {
     return {P, ((raw + 31) / 32) * 32, (P + 1 + 127) / 128};
 }
 
+/**
+ * Launches Q3 Stage 1 (partitionBig_k) with plan p and 128 threads per block.
+ *
+ * @param dA    [in]  Sorted device array A.
+ * @param lenA  [in]  Length of A, >= 0.
+ * @param dB    [in]  Sorted device array B.
+ * @param lenB  [in]  Length of B, >= 0.
+ * @param dAd   [out] P + 1 cut points into A.
+ * @param dBd   [out] P + 1 cut points into B.
+ * @param p     [in]  Plan from q3Plan for n = lenA + lenB.
+ * @note Asynchronous; the caller checks cudaGetLastError and synchronizes.
+ */
 static void launchQ3Partition(const int* dA, int lenA, const int* dB, int lenB,
                               int* dAd, int* dBd, const Q3Plan& p) {
     partitionBig_k<int><<<p.partBlocks, 128>>>(dA, lenA, dB, lenB, dAd, dBd, p.P, p.chunk);
 }
+/**
+ * Launches Q3 Stage 2 (mergeBig_k) with P blocks of kZ threads.
+ *
+ * @param dA   [in]  Sorted device array A.
+ * @param dB   [in]  Sorted device array B.
+ * @param dM   [out] Device output of lenA + lenB elements.
+ * @param dAd  [in]  Cut points into A from launchQ3Partition.
+ * @param dBd  [in]  Cut points into B from launchQ3Partition.
+ * @param p    [in]  The same plan used for launchQ3Partition.
+ * @pre launchQ3Partition has completed on the same stream.
+ * @note Asynchronous; the caller checks cudaGetLastError and synchronizes.
+ */
 static void launchQ3Merge(const int* dA, const int* dB, int* dM, const int* dAd, const int* dBd, const Q3Plan& p) {
     mergeBig_k<int, kZ, kK><<<p.P, kZ>>>(dA, dB, dM, dAd, dBd);
 }
@@ -146,6 +304,12 @@ static void launchQ3Merge(const int* dA, const int* dB, int* dM, const int* dAd,
 // ---------------------------------------------------------------------------
 // --verify
 // ---------------------------------------------------------------------------
+/**
+ * Lists the |A| values to test for a merged length d: 0, 1, d/2, d-1 and d.
+ *
+ * @param d  [in] Merged length, >= 1.
+ * @return Sorted |A| values without duplicates, each in [0, d]; |B| is d - |A|.
+ */
 static std::vector<int> splitsFor(int d) {
     std::vector<int> s = {0, 1, d / 2, d - 1, d};
     std::sort(s.begin(), s.end());
@@ -154,9 +318,26 @@ static std::vector<int> splitsFor(int d) {
     return s;
 }
 
+/// Running totals of failed cases and of all cases, updated by record().
 static int gFail = 0, gCases = 0;
+/**
+ * Counts one verification case and one failure when it did not pass.
+ *
+ * @param ok  [in] true if the case matched its CPU reference.
+ * @note Updates the globals gCases and gFail.
+ */
 static void record(bool ok) { ++gCases; if (!ok) ++gFail; }
 
+/**
+ * Verifies the single-block merge (Q1) against std::merge.
+ *
+ * Covers d from 1 to 1024 (including 511 to 513, not powers of two), every split from
+ * splitsFor, and all four KeyMode patterns.
+ *
+ * @param rng  [in,out] Random engine; its state advances.
+ * @note Records each case through record(); allocates and frees device buffers per case.
+ * @warning Exits through testCUDA on a CUDA error.
+ */
 static void verifyQ1(std::mt19937& rng) {
     for (int d : {1, 2, 3, 16, 17, 100, 511, 512, 513, 1000, 1024}) {
         for (int lenA : splitsFor(d)) {
@@ -178,6 +359,17 @@ static void verifyQ1(std::mt19937& rng) {
     }
 }
 
+/**
+ * Verifies the batched small merge (Q2a) against std::merge, pair by pair.
+ *
+ * Covers several d, N values that are not multiples of the pairs per block (1001, 37),
+ * every split from splitsFor, and all four KeyMode patterns.
+ *
+ * @param quick  [in]     true for the smaller sizes that compute-sanitizer can run.
+ * @param rng    [in,out] Random engine; its state advances.
+ * @note Records each case through record(); allocates and frees device buffers per case.
+ * @warning Exits through testCUDA on a CUDA error.
+ */
 static void verifyQ2a(bool quick, std::mt19937& rng) {
     const std::vector<int> ds = quick ? std::vector<int>{1, 17, 512, 513, 1024}
                                       : std::vector<int>{1, 2, 3, 16, 17, 100, 511, 512, 513, 1000, 1024};
@@ -201,10 +393,18 @@ static void verifyQ2a(bool quick, std::mt19937& rng) {
     }
 }
 
-// Grid coverage, launched with an explicit grid instead of batchGrid(). N = 1001 pairs of
-// d = 16 at 512 threads per block is 32 pairs per block, so 32 blocks is the minimum
-// covering grid and must merge every pair. 31 blocks must leave exactly the last
-// 1001 - 31 * 32 = 9 pairs untouched (still kSentinel), which shows the check can fail.
+/**
+ * Verifies the grid coverage of the batched small merge (Q2a).
+ *
+ * Launched with an explicit grid instead of batchGrid(). N = 1001 pairs of d = 16 at 512
+ * threads per block is 32 pairs per block, so 32 blocks is the minimum covering grid and
+ * must merge every pair. 31 blocks must leave exactly the last 1001 - 31 * 32 = 9 pairs
+ * untouched (still kSentinel), which shows the check can fail.
+ *
+ * @param rng  [in,out] Random engine; its state advances.
+ * @note Records two cases through record(); prints a FAIL line for the 31-block case.
+ * @warning Exits through testCUDA on a CUDA error.
+ */
 static void verifyQ2aGrid(std::mt19937& rng) {
     const int d = 16, lenA = 8, lenB = 8, N = 1001, tpb = 512, ppb = tpb / d;
     std::vector<int> A, B;
@@ -239,6 +439,16 @@ static void verifyQ2aGrid(std::mt19937& rng) {
     testCUDA(cudaFree(dA)); testCUDA(cudaFree(dB));
 }
 
+/**
+ * Verifies the batched small sort (Q2b) against std::sort on each array.
+ *
+ * Covers several d and N, with wide keys and with keys in [0, 3] (heavy duplicates).
+ *
+ * @param quick  [in]     true for the smaller sizes that compute-sanitizer can run.
+ * @param rng    [in,out] Random engine; its state advances.
+ * @note Records each case through record(); allocates and frees device buffers per case.
+ * @warning Exits through testCUDA on a CUDA error.
+ */
 static void verifyQ2b(bool quick, std::mt19937& rng) {
     const std::vector<int> ds = quick ? std::vector<int>{1, 3, 17, 513, 1024}
                                       : std::vector<int>{1, 2, 3, 16, 17, 100, 511, 512, 513, 1000, 1024};
@@ -259,6 +469,17 @@ static void verifyQ2b(bool quick, std::mt19937& rng) {
     }
 }
 
+/**
+ * Runs the two-stage merge (Q3) once on random data and compares it with std::merge.
+ *
+ * @param lenA  [in]     Length of A, >= 0.
+ * @param lenB  [in]     Length of B, >= 0, with lenA + lenB >= 1.
+ * @param m     [in]     Key pattern, see KeyMode.
+ * @param rng   [in,out] Random engine; its state advances.
+ * @return true if the device output equals the CPU reference.
+ * @note Allocates and frees its own device buffers; prints a FAIL line on a mismatch.
+ * @warning Exits through testCUDA on a CUDA error.
+ */
 static bool runQ3Once(int lenA, int lenB, KeyMode m, std::mt19937& rng) {
     const int n = lenA + lenB;
     std::vector<int> A, B;
@@ -279,6 +500,18 @@ static bool runQ3Once(int lenA, int lenB, KeyMode m, std::mt19937& rng) {
     return ok;
 }
 
+/**
+ * Verifies the two-stage large merge (Q3).
+ *
+ * Covers d around the window size W = kZ * kK (W-1, W, W+1), a non-aligned 3 * W + 17,
+ * and every split and KeyMode. Unless quick, it also runs 2^20, 10000019 and one largest
+ * d (see the sizing note inside).
+ *
+ * @param quick  [in]     true to skip the large sizes.
+ * @param rng    [in,out] Random engine; its state advances.
+ * @note Records each case through record(); prints the largest d it chose.
+ * @warning Exits through testCUDA on a CUDA error.
+ */
 static void verifyQ3(bool quick, std::mt19937& rng) {
     const int W = kZ * kK;
     std::vector<int> ds = {1, 2, W - 1, W, W + 1, 3 * W + 17, 100003};
@@ -297,6 +530,14 @@ static void verifyQ3(bool quick, std::mt19937& rng) {
     }
 }
 
+/**
+ * Runs every verification group and prints a one-line PASS or FAIL summary.
+ *
+ * @param quick  [in] true to use the smaller sizes (for compute-sanitizer).
+ * @param seed   [in] Seed of the random engine, printed so a run can be reproduced.
+ * @return 0 if all cases passed, 1 otherwise.
+ * @note Reads and writes the global counters gCases and gFail.
+ */
 static int runVerify(bool quick, unsigned seed) {
     std::mt19937 rng(seed);
     verifyQ1(rng);
@@ -313,13 +554,29 @@ static int runVerify(bool quick, unsigned seed) {
 // ---------------------------------------------------------------------------
 // --sweep: warm-up to sustained clock, then median of 20 timed launches
 // ---------------------------------------------------------------------------
+/**
+ * Returns the wall-clock time since the Unix epoch.
+ *
+ * @return Milliseconds since 1970-01-01 UTC, written to the CSV as a row timestamp.
+ */
 static long long unixMs() {
     using namespace std::chrono;
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-// Runs launch() back to back for warmupMs so the SM clock settles, then times
-// kReps launches one at a time with CUDA events and returns the median in ms.
+/**
+ * Times one launch at a time and returns the median.
+ *
+ * Runs launch() back to back for warmupMs so the SM clock settles, then times kReps (20)
+ * launches one at a time with CUDA events and returns the median in ms.
+ *
+ * @tparam F  Callable with no arguments that enqueues one kernel launch (or a sequence).
+ * @param launch    [in] The work to time; called warm-up + 20 times.
+ * @param warmupMs  [in] Warm-up duration in milliseconds, >= 0.
+ * @return Median kernel time in milliseconds (mean of the two middle samples).
+ * @note Synchronizes the device; creates and destroys two CUDA events.
+ * @warning Exits through testCUDA on a CUDA error.
+ */
 template <typename F>
 static float medianMs(F launch, int warmupMs) {
     constexpr int kReps = 20;
@@ -346,11 +603,25 @@ static float medianMs(F launch, int warmupMs) {
     return 0.5f * (t[kReps / 2 - 1] + t[kReps / 2]);
 }
 
+/// Timing protocol chosen by --method: single-launch median, back-to-back mean, or both.
 enum Method { SINGLE, B2B, BOTH };
+/// Protocol selected on the command line; read by timeWith and openCsv.
 static Method gMethod = SINGLE;
 
-// The standalone part1/part2 protocol: warm up like medianMs, then time `iters`
-// launches issued back to back inside one event interval and return the mean per launch.
+/**
+ * Times back-to-back launches and returns the mean per launch.
+ *
+ * This is the standalone part1/part2 protocol: warm up like medianMs, then time `iters`
+ * launches issued back to back inside one event interval and return the mean per launch.
+ *
+ * @tparam F  Callable with no arguments that enqueues one kernel launch (or a sequence).
+ * @param launch    [in] The work to time.
+ * @param warmupMs  [in] Warm-up duration in milliseconds, >= 0.
+ * @param iters     [in] Launches inside the timed interval, >= 1.
+ * @return Mean time per launch in milliseconds.
+ * @note Synchronizes the device; creates and destroys two CUDA events.
+ * @warning Exits through testCUDA on a CUDA error.
+ */
 template <typename F>
 static float meanBackToBackMs(F launch, int warmupMs, int iters) {
     const auto t0 = std::chrono::steady_clock::now();
@@ -373,9 +644,22 @@ static float meanBackToBackMs(F launch, int warmupMs, int iters) {
     return total / iters;
 }
 
-// Returns the value for the main row and sets msB2B (-1 when not measured).
-// single: median of 20 (unchanged default). b2b: the main row holds the b2b mean.
-// both: main row is the single-launch median, msB2B the b2b mean; b2bFirst flips the order.
+/**
+ * Times a launch with the protocol in gMethod.
+ *
+ * Returns the value for the main row and sets msB2B (-1 when not measured).
+ * single: median of 20 (unchanged default). b2b: the main row holds the b2b mean.
+ * both: main row is the single-launch median, msB2B the b2b mean; b2bFirst flips the order.
+ *
+ * @tparam F  Callable with no arguments that enqueues one kernel launch (or a sequence).
+ * @param launch     [in]  The work to time.
+ * @param warmupMs   [in]  Warm-up duration in milliseconds, >= 0.
+ * @param b2bIters   [in]  Launches per interval for the back-to-back protocol, >= 1.
+ * @param b2bFirst   [in]  With BOTH, true to measure the back-to-back mean first.
+ * @param msB2B      [out] Back-to-back mean in ms, or -1 when it was not measured.
+ * @return Time for the main CSV row, in milliseconds.
+ * @note Reads the global gMethod.
+ */
 template <typename F>
 static float timeWith(F launch, int warmupMs, int b2bIters, bool b2bFirst, float& msB2B) {
     msB2B = -1.0f;
@@ -392,6 +676,17 @@ static float timeWith(F launch, int warmupMs, int b2bIters, bool b2bFirst, float
     return single;
 }
 
+/**
+ * Opens a results CSV for appending and writes the provenance header on a new file.
+ *
+ * The header holds the GPU name, compute capability, CUDA runtime and driver versions,
+ * the timing method, and the column names.
+ *
+ * @param path  [in] CSV path; created if absent, appended to otherwise.
+ * @return Open stream the caller must fclose.
+ * @note Reads gMethod to choose the method line.
+ * @warning Calls exit(EXIT_FAILURE) if the file cannot be opened.
+ */
 static FILE* openCsv(const char* path) {
     FILE* probe = fopen(path, "r");
     const bool fresh = (probe == nullptr);
@@ -416,6 +711,21 @@ static FILE* openCsv(const char* path) {
     return f;
 }
 
+/**
+ * Appends one result row to the CSV, flushes it, and echoes it to stdout.
+ *
+ * @param f         [out] Open CSV stream.
+ * @param q         [in]  Row name (question label, e.g. "q3" or "q3_thrust").
+ * @param d         [in]  Merged length of one pair or array, >= 1.
+ * @param N         [in]  Number of pairs or arrays, >= 1.
+ * @param nA        [in]  |A| of each pair, or 0 where it does not apply.
+ * @param tpb       [in]  Threads per block used, or 0 if not applicable.
+ * @param blocks    [in]  Blocks used, or 0 if not applicable.
+ * @param ms        [in]  Measured time in milliseconds.
+ * @param warmupMs  [in]  Warm-up duration used, in milliseconds.
+ * @param ok        [in]  Whether the output matched the CPU reference.
+ * @note The ns_per_elem column is ms * 1e6 / (d * N).
+ */
 static void writeRow(FILE* f, const char* q, size_t d, size_t N, size_t nA, int tpb, int blocks,
                      float ms, int warmupMs, bool ok) {
     const double nsPerElem = ms * 1e6 / ((double)d * N);
@@ -425,8 +735,18 @@ static void writeRow(FILE* f, const char* q, size_t d, size_t N, size_t nA, int 
     printf("%s d=%zu N=%zu median %.4f ms, %.4f ns/elem%s\n", q, d, N, ms, nsPerElem, ok ? "" : "  WRONG OUTPUT");
 }
 
+/**
+ * Sizes d swept for the small kernels q1, q2a and q2b.
+ *
+ * @return Fixed list from 2 to 1024, including non-powers of two (100, 513, 768, 1000).
+ */
 static std::vector<size_t> smallDs() { return {2, 4, 8, 16, 32, 64, 100, 128, 256, 512, 513, 768, 1000, 1024}; }
 
+/**
+ * Sizes d swept for the large merge q3.
+ *
+ * @return Ascending powers of two from 2^16 to 2^29, plus 10,000,000 and 100,000,000.
+ */
 static std::vector<size_t> largeDs() {
     std::vector<size_t> ds;
     for (size_t d = (size_t)1 << 16; d <= (size_t)1 << 29; d *= 2) ds.push_back(d);
@@ -436,6 +756,23 @@ static std::vector<size_t> largeDs() {
     return ds;
 }
 
+/**
+ * Runs a timed sweep of one kernel over its list of sizes and appends rows to a CSV.
+ *
+ * For each d it checks the output once against the CPU reference, times the kernel with
+ * timeWith (q3 uses medianMs on partition + merge together), and writes a row. The q3
+ * sweep also writes a q3_thrust row, and --method both writes an extra <q>_b2b row.
+ *
+ * @param q         [in] Kernel to sweep: "q1", "q2a", "q2b" or "q3".
+ * @param N         [in] Pairs or arrays per launch (forced to 1 for q1 and q3).
+ * @param reverse   [in] true to sweep the sizes from largest to smallest.
+ * @param warmupMs  [in] Warm-up duration per measurement, in milliseconds.
+ * @param csv       [in] CSV path, appended to.
+ * @param seed      [in] Seed of the random engine.
+ * @return 0 if every output matched the CPU reference, 1 otherwise.
+ * @note Allocates and frees device buffers per size; prints one line per row.
+ * @warning Exits through testCUDA on a CUDA error, or if the CSV cannot be opened.
+ */
 static int runSweep(const std::string& q, size_t N, bool reverse, int warmupMs, const char* csv, unsigned seed) {
     std::mt19937 rng(seed);
     std::vector<size_t> ds = (q == "q3") ? largeDs() : smallDs();
@@ -524,6 +861,16 @@ static int runSweep(const std::string& q, size_t N, bool reverse, int warmupMs, 
     return allOk ? 0 : 1;
 }
 
+/**
+ * Parses the command line and runs --verify or --sweep.
+ *
+ * Options are listed in the file header; --seed and --method are described there too.
+ *
+ * @param argc  [in] Argument count.
+ * @param argv  [in] Arguments; an unknown option prints a usage line.
+ * @return 0 on success, 1 if any output was wrong, 2 on a usage error or nothing to do.
+ * @note Prints the GPU name; defaults are --n 50000, --warmup-ms 3000, --csv sweep.csv.
+ */
 int main(int argc, char** argv) {
     bool verify = false, quick = false, reverse = false;
     std::string sweep;

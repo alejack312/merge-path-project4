@@ -1,13 +1,30 @@
 /******************************************************************************
  * Project 4 — Part 3: Multi-Block Large Merge (Two-Stage GPU Merge Path)
  *
- * Implements Green, McColl & Bader (ICS 2012) for large arrays across multiple
- * CUDA blocks:
+ * Purpose:
+ *   Implements Green, McColl & Bader (ICS 2012) for large arrays across multiple
+ *   CUDA blocks:
  *   - Baseline: mergeBigNaive_k (global-index binary search in DRAM)
  *   - Stage 1:  partitionBig_k  (global diagonal partitioning across P blocks)
  *   - Stage 2:  mergeBig_k      (sliding-window shared-memory merge per block)
  *   - Benchmark vs. CPU std::merge and CUDA Thrust (thrust::merge)
  *   - Integrated Memory Placement Study: VRAM vs. Pageable vs. Pinned vs. Mapped
+ *
+ * Main functions and kernels:
+ *   Kernels:     mergeBigNaive_k, partitionBig_k, mergeBig_k
+ *   Host:        timeTwoStage, runBlockTuningSweep, runScalingStudy,
+ *                runMemoryPlacementStudy, main (compiled out when P4_NO_MAIN is defined)
+ *
+ * Dependencies:
+ *   common.cuh (testCUDA, mergePathDiagonal, WallClock, elapsedWallMs), timer.h (Timer),
+ *   Thrust (thrust::merge, thrust::device_ptr), the C++ standard library.
+ *
+ * Build / run:
+ *   make ARCH=sm_89, then run the part3 binary; it writes part3_block_tuning.csv,
+ *   part3_scaling.csv and part3_memory_placement.csv to the working directory.
+ *   check_and_time.cu includes this file with P4_NO_MAIN defined to reuse the kernels.
+ *
+ * @author Koshik Seeburrun, Alejandro Jackson
  ******************************************************************************/
 
 #include <stdio.h>
@@ -21,10 +38,23 @@
 #include "common.cuh"
 #include "timer.h"
 
-// ---------------------------------------------------------------------------
-// Baseline Kernel: Naive Multi-Block Merge (Suboptimal reference from prompt)
-// Directly replaces threadIdx.x with coalesced global idx, but searches DRAM.
-// ---------------------------------------------------------------------------
+/**
+ * Baseline kernel: naive multi-block merge (suboptimal reference from the prompt).
+ *
+ * Each thread merges exactly one output element. It directly replaces threadIdx.x with
+ * the coalesced global index, but its Merge Path binary search probes A and B in DRAM.
+ *
+ * @tparam T  Key type; must support operator<= and be copyable on the device.
+ * @param A     [in]  Sorted input array of lenA elements (device memory).
+ * @param lenA  [in]  Length of A, >= 0.
+ * @param B     [in]  Sorted input array of lenB elements (device memory).
+ * @param lenB  [in]  Length of B, >= 0.
+ * @param M     [out] Merged output of lenA + lenB elements (device memory).
+ * @pre Launch with 1-D grid and block, any block size, and at least
+ *      ceil((lenA + lenB) / blockDim.x) blocks; 0 bytes of dynamic shared memory.
+ * @note Writes M[idx] for every idx < lenA + lenB; threads past the end return early.
+ * @note Ties take A first, which keeps the merge stable.
+ */
 template <typename T>
 __global__ void mergeBigNaive_k(
     const T* __restrict__ A, int lenA,
@@ -45,10 +75,28 @@ __global__ void mergeBigNaive_k(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Stage 1 Kernel: Global Partitioning (computes P + 1 diagonal cut points)
-// Aligns chunk size to 32 elements (128 bytes) for coalesced Stage 2 writes.
-// ---------------------------------------------------------------------------
+/**
+ * Stage 1 kernel: global partitioning (computes P + 1 diagonal cut points).
+ *
+ * Thread b finds where diagonal b * chunkSize crosses the Merge Path, so block b of
+ * Stage 2 can merge A[A_diag[b]..A_diag[b+1]) with B[B_diag[b]..B_diag[b+1]). The chunk
+ * size is aligned to 32 elements (128 bytes) for coalesced Stage 2 writes. Diagonals at
+ * or past n, and the last cut b == numBlocksP, are clamped to n.
+ *
+ * @tparam T  Key type; must support operator<= and be copyable on the device.
+ * @param A           [in]  Sorted input array of lenA elements (device memory).
+ * @param lenA        [in]  Length of A, >= 0.
+ * @param B           [in]  Sorted input array of lenB elements (device memory).
+ * @param lenB        [in]  Length of B, >= 0.
+ * @param A_diag      [out] numBlocksP + 1 cut points into A (device memory).
+ * @param B_diag      [out] numBlocksP + 1 cut points into B (device memory).
+ * @param numBlocksP  [in]  Number of Stage 2 blocks P, >= 1.
+ * @param chunkSize   [in]  Output elements per Stage 2 block, a multiple of 32, >= 1.
+ * @pre Launch with 1-D grid and block covering numBlocksP + 1 threads; 0 bytes of
+ *      dynamic shared memory (the callers use 128 threads per block).
+ * @note Writes A_diag[b] and B_diag[b] for b in [0, numBlocksP]; both buffers must hold
+ *       numBlocksP + 1 ints.
+ */
 template <typename T>
 __global__ void partitionBig_k(
     const T* __restrict__ A, int lenA,
@@ -70,13 +118,31 @@ __global__ void partitionBig_k(
     B_diag[b] = b_idx;
 }
 
-// ---------------------------------------------------------------------------
-// Stage 2 Kernel: Sliding-Window Shared-Memory Merge (Green et al., 2012)
-// Template params:
-//   Z = threads per block (multiple of 32, e.g., 256)
-//   K = elements merged per thread per window (odd K=5 => 0 bank conflicts on sM)
-// Window size W = Z * K = 1280 elements => 15 KB shared/block => 6 blocks/SM on L4.
-// ---------------------------------------------------------------------------
+/**
+ * Stage 2 kernel: sliding-window shared-memory merge (Green et al., 2012).
+ *
+ * Block b merges its partition [A_diag[b], A_diag[b+1]) x [B_diag[b], B_diag[b+1]).
+ * It repeatedly loads a window of up to W elements of each input into shared memory,
+ * lets each thread find its K-element slice with a Merge Path search in shared memory,
+ * writes the merged window back to M, then advances by the number of elements consumed.
+ * With Z = 256 and K = 5, W = Z * K = 1280 elements => 15 KB shared/block => 6 blocks/SM
+ * on L4. An odd K gives gcd(K, 32) == 1, so the sM writes have 0 bank conflicts.
+ *
+ * @tparam T  Key type; must support operator<= and be copyable on the device.
+ * @tparam Z  Threads per block; a multiple of 32 (e.g. 256) and equal to blockDim.x.
+ * @tparam K  Elements merged per thread per window; odd (K=5) avoids bank conflicts on sM.
+ * @param A       [in]  Sorted input array (device memory).
+ * @param B       [in]  Sorted input array (device memory).
+ * @param M       [out] Merged output of lenA + lenB elements (device memory).
+ * @param A_diag  [in]  P + 1 cut points into A, from partitionBig_k.
+ * @param B_diag  [in]  P + 1 cut points into B, from partitionBig_k.
+ * @pre Launch with P blocks of exactly Z threads, where P + 1 is the length of the
+ *      A_diag and B_diag arrays; shared memory is static, 3 * W * sizeof(T) + 4 bytes,
+ *      and the dynamic amount is 0.
+ * @note Writes M only inside this block's output range [A_diag[b] + B_diag[b], ...).
+ * @note Every thread must reach each __syncthreads(); the window loop is uniform because
+ *       the bounds a_curr/a_end/b_curr/b_end are identical across the block.
+ */
 template <typename T, int Z, int K>
 __global__ void mergeBig_k(
     const T* __restrict__ A,
@@ -159,13 +225,33 @@ __global__ void mergeBig_k(
         const int usedA = s_consumedA;
         a_curr += usedA;
         b_curr += (winLen - usedA);
+        // Protects sM and s_consumedA from the next window's writes while others still read
         __syncthreads();
     }
 }
 
-// ---------------------------------------------------------------------------
-// Helper: Run Two-Stage Merge Path and time Stage 1 & Stage 2 with cudaEvent_t
-// ---------------------------------------------------------------------------
+/**
+ * Helper: run the two-stage Merge Path and time Stage 1 and Stage 2 with cudaEvent_t.
+ *
+ * Does one untimed warm-up pass, then `iters` timed passes; each pass records events
+ * around partitionBig_k and around mergeBig_k separately.
+ *
+ * @tparam T  Key type of the device arrays.
+ * @tparam Z  Threads per block for mergeBig_k (also its launch block size).
+ * @tparam K  Elements per thread per window for mergeBig_k.
+ * @param dA          [in]  Sorted device array A.
+ * @param lenA        [in]  Length of A, >= 0.
+ * @param dB          [in]  Sorted device array B.
+ * @param lenB        [in]  Length of B, >= 0.
+ * @param dM          [out] Device output of lenA + lenB elements.
+ * @param dAdiag      [out] Device scratch, at least numBlocksP + 1 ints.
+ * @param dBdiag      [out] Device scratch, at least numBlocksP + 1 ints.
+ * @param numBlocksP  [in]  Number of Stage 2 blocks P, >= 1.
+ * @param iters       [in]  Number of timed passes, >= 1.
+ * @param stage1Ms    [out] Mean partitionBig_k time per pass, in milliseconds.
+ * @param stage2Ms    [out] Mean mergeBig_k time per pass, in milliseconds.
+ * @note Overwrites dM, dAdiag and dBdiag. Calls exit() through testCUDA on a CUDA error.
+ */
 template <typename T, int Z, int K>
 void timeTwoStage(
     const T* dA, int lenA,
@@ -216,9 +302,20 @@ void timeTwoStage(
     testCUDA(cudaEventDestroy(e2));
 }
 
-// ---------------------------------------------------------------------------
-// Experiment 1: Block-Count & Stride Tuning Sweep (Paper Figure 3 analog)
-// ---------------------------------------------------------------------------
+/**
+ * Experiment 1: block-count and stride tuning sweep (Paper Figure 3 analog).
+ *
+ * Merges two sorted arrays of 10M floats each (20M total) for P = smCount * m blocks over
+ * a list of multipliers m, comparing K=4 (4-way bank conflict on sM) with K=5 (0 bank
+ * conflicts, 100% L4 occupancy), both with Z = 256.
+ *
+ * @param smCount  [in] Number of streaming multiprocessors on the device, >= 1.
+ * @return The block count P with the lowest total K=5 time (Stage 1 + Stage 2).
+ * @note Writes part3_block_tuning.csv and prints a table to stdout.
+ * @note Allocates and frees its own device buffers; the diagonal buffers are sized for
+ *       smCount * 128 blocks, which must stay at or above the largest multiplier (64).
+ * @warning Exits through testCUDA on a CUDA error. The fopen result is not checked.
+ */
 int runBlockTuningSweep(int smCount) {
     const int lenA = 10000000; // 10M + 10M = 20M floats
     const int lenB = 10000000;
@@ -294,9 +391,23 @@ int runBlockTuningSweep(int smCount) {
     return bestP;
 }
 
-// ---------------------------------------------------------------------------
-// Experiment 2: Large Merge Scaling Study (CPU vs. Naive vs. Two-Stage vs. Thrust)
-// ---------------------------------------------------------------------------
+/**
+ * Experiment 2: large merge scaling study (CPU vs. Naive vs. Two-Stage vs. Thrust).
+ *
+ * For each total size d in a fixed list (200,000 up to 100,000,000) it merges two random
+ * sorted arrays of d/2 and d - d/2 elements with std::merge, mergeBigNaive_k, the
+ * two-stage kernels and thrust::merge. All three GPU outputs are compared with the CPU
+ * result exactly, so every timing is of a verified result.
+ *
+ * @tparam T  Key type (the callers use int and float).
+ * @param typeName  [in]  Label for the type, printed and written to the CSV.
+ * @param bestP     [in]  Stage 2 block count P, >= 1, from runBlockTuningSweep.
+ * @param csv       [out] Open CSV stream; one row is appended per size.
+ * @return true if every size passed the exact-match check.
+ * @note Allocates and frees device buffers per size; prints a table to stdout.
+ * @warning Exits through testCUDA on a CUDA error; a failed Thrust check is also
+ *          reported on stderr.
+ */
 template <typename T>
 bool runScalingStudy(const char* typeName, int bestP, FILE* csv) {
     std::vector<int> sizes = {
@@ -426,11 +537,21 @@ bool runScalingStudy(const char* typeName, int bestP, FILE* csv) {
     return allPassed;
 }
 
-// ---------------------------------------------------------------------------
-// Experiment 3: Integrated Memory Placement Study for Large Merge (n = 20M floats)
-// Compares GPU VRAM, Pageable E2E, Pinned E2E, and Mapped Zero-Copy on both
-// Two-Stage (coalesced shared-mem) and Naive (repeated uncoalesced probes).
-// ---------------------------------------------------------------------------
+/**
+ * Experiment 3: integrated memory placement study for large merge (n = 20M floats).
+ *
+ * Compares GPU VRAM, Pageable E2E, Pinned E2E, and Mapped Zero-Copy on both Two-Stage
+ * (coalesced shared-mem) and Naive (repeated uncoalesced probes). Each variant starts
+ * from an output filled with 0xFF bytes and is checked byte for byte against std::merge.
+ *
+ * @param bestP  [in]  Stage 2 block count P, >= 1, from runBlockTuningSweep.
+ * @param csv    [out] Open CSV stream; one row per variant (mode,time_ms,eff_gbs).
+ * @return true if all six variants matched the CPU reference.
+ * @note Allocates pageable, pinned (cudaHostAllocMapped) and device buffers and frees
+ *       them before returning; prints a table and three summary ratios to stdout.
+ * @warning main() must call cudaSetDeviceFlags(cudaDeviceMapHost) first. Exits through
+ *          testCUDA on a CUDA error. Variant 6 is a single launch with no warm-up.
+ */
 bool runMemoryPlacementStudy(int bestP, FILE* csv) {
     const int lenA = 10000000, lenB = 10000000, n = lenA + lenB; // 80 MB in + 80 MB out
     const int chunkSize  = (((n + bestP - 1) / bestP + 31) / 32) * 32;
@@ -608,6 +729,17 @@ bool runMemoryPlacementStudy(int bestP, FILE* csv) {
 }
 
 #ifndef P4_NO_MAIN  // check_and_time.cu includes this file for its kernels only
+/**
+ * Runs all three Part 3 experiments and writes their CSV files.
+ *
+ * Order: block tuning sweep (picks P), scaling study for int and float, memory placement
+ * study.
+ *
+ * @return 0 if every check passed, 1 otherwise.
+ * @note Writes part3_block_tuning.csv, part3_scaling.csv and part3_memory_placement.csv
+ *       in the working directory.
+ * @warning Exits through testCUDA on a CUDA error. Uses device 0 only.
+ */
 int main() {
     // Must precede any other CUDA call to enable mapped (zero-copy) host memory
     testCUDA(cudaSetDeviceFlags(cudaDeviceMapHost));

@@ -1,12 +1,28 @@
-/******************************************************************************
- * Project 4 — Part 2: Batched Small Merge & Batched Small Sort (d <= 1024)
+/**
+ * @file part2_batch_merge_sort.cu
+ * @brief Project 4, Part 2: batched small merge and batched small sort (d <= 1024).
  *
  * Includes:
  *   - Part 2a: mergeSmallBatch_k  (multi-pair per block via Qt / tidx / gbx)
  *   - Part 2b: sortSmallBatch_k   (single-kernel on-chip ping-pong merge sort)
  *   - Part 2 End-to-End Pipeline: Pageable vs. Pinned (cudaHostAlloc) vs.
- *     4-Stream Breadth-First Async Overlap vs. Unified vs. Mapped Zero-Copy
- ******************************************************************************/
+ *     8-Stream Breadth-First Async Overlap vs. Unified (on-demand faults, then with
+ *     cudaMemPrefetchAsync) vs. Mapped Zero-Copy
+ *
+ * Main functions: chooseBatchBlockSize, mergeSmallBatch_k and sortSmallBatch_k (kernels),
+ * benchmarkPart2Kernels (kernel study over d), benchmarkPart2Pipeline (transfer study), main.
+ * Every GPU result is compared with a CPU reference (std::merge, std::sort).
+ *
+ * Dependencies: common.cuh (testCUDA, WallClock, elapsedWallMs, prefetchPortable,
+ * mergePathDiagonal), timer.h (course file, not edited; CPU baselines), the C++ standard
+ * library, and the CUDA runtime. main() is compiled out when P4_NO_MAIN is defined
+ * (check_and_time.cu includes this file for its kernels only).
+ *
+ * Build/run: `make ARCH=sm_89`, then run the part 2 executable (no arguments). It writes
+ * part2_results.csv and part2_pipeline_results.csv in the current directory.
+ *
+ * @author Koshik Seeburrun, Alejandro Jackson
+ */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,11 +33,20 @@
 #include "common.cuh"
 #include "timer.h"
 
-// ---------------------------------------------------------------------------
-// Helper: Choose threadsPerBlock as a multiple of d <= 1024, tuned for L4.
-// L4 supports 1536 threads/SM: capping at 512 for d <= 512 allows 3 blocks/SM
-// (100% occupancy), whereas TPB = 1024 fits only 1 block/SM (66.7% occupancy).
-// ---------------------------------------------------------------------------
+/**
+ * @brief Helper: chooses threadsPerBlock as a multiple of d (d <= 1024), tuned for L4.
+ *
+ * L4 supports 1536 threads/SM: capping at 512 for d <= 512 allows 3 blocks/SM
+ * (100% occupancy), whereas TPB = 1024 fits only 1 block/SM (66.7% occupancy).
+ * Targets 512 threads when d <= 512 and 1024 otherwise, then packs as many whole
+ * arrays as fit (at least 1), so no array straddles two blocks.
+ *
+ * @param d Elements per array, valid range [1, 1024] (in).
+ * @return threadsPerBlock = pairsPerBlock * d, where pairsPerBlock = max(1, target / d).
+ *         It is a multiple of d and never exceeds 1024.
+ *
+ * @note Pure function with no side effects.
+ */
 int chooseBatchBlockSize(int d) {
     int target = (d <= 512) ? 512 : 1024;
     int pairsPerBlock = target / d;
@@ -29,15 +54,35 @@ int chooseBatchBlockSize(int d) {
     return pairsPerBlock * d;
 }
 
-// ---------------------------------------------------------------------------
-// Part 2a Kernel: Batched Merge of N pairs (A_i, B_i) with |A_i| + |B_i| = d <= 1024
-// Launch: mergeSmallBatch_k<<<numBlocks, threadsPerBlock, smemBytes>>>(...)
-// where threadsPerBlock is a multiple of d (<= 1024).
-// Input contract: every pair in the batch has the same split, |A_i| = lenA and
-// |B_i| = lenB for all i. A is laid out as N blocks of lenA keys and B as N
-// blocks of lenB keys. Batches whose pairs split d differently are not supported.
-// The grid must cover all pairs: numBlocks >= ceil(N / (threadsPerBlock / d)).
-// ---------------------------------------------------------------------------
+/**
+ * @brief Part 2a kernel: batched merge of N pairs (A_i, B_i) with |A_i| + |B_i| = d <= 1024.
+ *
+ * Each block handles blockDim.x / d pairs. A thread gets a local pair id Qt, a diagonal
+ * id tidx in [0, d-1], and a global pair id gbx. It loads one element into the shared
+ * slice of its pair, runs mergePathDiagonal there, and writes M[gbx * d + tidx] (coalesced).
+ *
+ * Input contract: every pair in the batch has the same split, |A_i| = lenA and
+ * |B_i| = lenB for all i. A is laid out as N blocks of lenA keys and B as N
+ * blocks of lenB keys. Batches whose pairs split d differently are not supported.
+ *
+ * @tparam T Key type, comparable with <= and > (int or float in this project).
+ *
+ * @param A    Concatenated sorted A_i arrays in global memory, N * lenA keys (in, read-only).
+ * @param lenA Length of each A_i, >= 0 (in).
+ * @param B    Concatenated sorted B_i arrays in global memory, N * lenB keys (in, read-only).
+ * @param lenB Length of each B_i, >= 0, with lenA + lenB == d (in).
+ * @param M    Concatenated merged outputs in global memory, N * d keys (out).
+ * @param d    Merged size of each pair, in [1, 1024] (in).
+ * @param N    Number of pairs in the batch, >= 1 (in).
+ *
+ * @pre Launch mergeSmallBatch_k<<<numBlocks, threadsPerBlock, smemBytes>>>(...) where
+ *      threadsPerBlock is a multiple of d (<= 1024) and
+ *      smemBytes = threadsPerBlock * sizeof(T). The grid must cover all pairs:
+ *      numBlocks >= ceil(N / (threadsPerBlock / d)).
+ * @note Writes M[0 .. N * d - 1] in global memory. Threads whose gbx >= N skip all work
+ *       except the barrier.
+ * @warning The __syncthreads() stays outside `if (gbx < N)` so tail blocks never deadlock.
+ */
 template <typename T>
 __global__ void mergeSmallBatch_k(
     const T* __restrict__ A, int lenA,
@@ -86,11 +131,29 @@ __global__ void mergeSmallBatch_k(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Part 2b Kernel: Batched Bottom-Up Merge Sort of N arrays M_i of size d <= 1024
-// Executes all ceil(log2(d)) passes on-chip in double-buffered shared memory
-// (1 coalesced global read + 1 coalesced global write). Supports arbitrary d <= 1024.
-// ---------------------------------------------------------------------------
+/**
+ * @brief Part 2b kernel: batched bottom-up merge sort of N arrays M_i of size d <= 1024.
+ *
+ * Executes all ceil(log2(d)) passes on-chip in double-buffered shared memory
+ * (1 coalesced global read + 1 coalesced global write). Supports arbitrary d <= 1024.
+ * Pass `width` merges adjacent runs of `width` keys with mergePathDiagonal; an unpaired
+ * tail run (d not a power of 2) is copied forward unchanged. The ping-pong pointers are
+ * swapped in registers after a block-wide barrier.
+ *
+ * @tparam T Key type, comparable with <= and > (int or float in this project).
+ *
+ * @param M_in  Concatenated unsorted arrays in global memory, N * d keys (in, read-only).
+ * @param M_out Concatenated sorted arrays in global memory, N * d keys (out).
+ * @param d     Elements per array, in [1, 1024] (in).
+ * @param N     Number of arrays in the batch, >= 1 (in).
+ *
+ * @pre Launch with threadsPerBlock a multiple of d (<= 1024; see chooseBatchBlockSize),
+ *      numBlocks >= ceil(N / (threadsPerBlock / d)), and dynamic shared memory =
+ *      2 * threadsPerBlock * sizeof(T) bytes (two ping-pong buffers; 4 KB at TPB = 512).
+ * @note Writes M_out[0 .. N * d - 1] in global memory; M_in is not modified.
+ * @warning Every thread of the block must reach each __syncthreads(): the barriers sit
+ *          outside the `gbx < N` guards.
+ */
 template <typename T>
 __global__ void sortSmallBatch_k(
     const T* __restrict__ M_in,
@@ -157,9 +220,29 @@ __global__ void sortSmallBatch_k(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Kernel Benchmark Runner for Part 2a & Part 2b across d <= 1024
-// ---------------------------------------------------------------------------
+/**
+ * @brief Kernel benchmark runner for Part 2a and Part 2b across d <= 1024.
+ *
+ * For each d it builds N random arrays (each split into a sorted A half of d/2 keys and a
+ * sorted B half), times the CPU references with timer.h, times 200 GPU launches of each
+ * kernel with cudaEvent_t after a warm-up, verifies both outputs against the CPU, and
+ * prints one table row (plus a CSV row when csvFile is non-null).
+ *
+ * @tparam T Key type (int or float).
+ *
+ * @param modeLabel          Label for the study mode, printed and written to the CSV (in).
+ * @param typeName           Name of T, printed and written to the CSV (in).
+ * @param dValues            Array sizes d to test, each in [1, 1024] (in).
+ * @param fixedTotalElements true: N = targetParam / d (constant total size);
+ *                           false: N = targetParam (in).
+ * @param targetParam        Total element count or N, depending on the mode (in).
+ * @param csvFile            Open CSV stream receiving one row per d, or nullptr to skip (in/out).
+ * @return true if every d passed both correctness checks, false otherwise.
+ *
+ * @note N is raised to 1000 when smaller (project statement requires N >= 1e3). Allocates
+ *       and frees device buffers per d, writes to stdout and csvFile, and calls
+ *       exit(EXIT_FAILURE) via testCUDA on a CUDA error.
+ */
 template <typename T>
 bool benchmarkPart2Kernels(const char* modeLabel, const char* typeName,
                            const std::vector<int>& dValues, bool fixedTotalElements,
@@ -312,10 +395,25 @@ bool benchmarkPart2Kernels(const char* modeLabel, const char* typeName,
     return allPassed;
 }
 
-// ---------------------------------------------------------------------------
-// Part 2b End-to-End Pipeline Optimization Study (Host <-> GPU Transfer + Sort)
-// Evaluates Pinned Memory, Breadth-First CUDA Streams, Unified Memory, and Mapped Memory
-// ---------------------------------------------------------------------------
+/**
+ * @brief Part 2b end-to-end pipeline optimization study (host <-> GPU transfer + sort).
+ *
+ * Evaluates Pinned Memory, Breadth-First CUDA Streams, Unified Memory, and Mapped Memory.
+ * Sorts N = 32768 arrays of d = 1024 floats (128 MB in, 128 MB out) with sortSmallBatch_k
+ * under six strategies: pageable + sync (baseline), pinned + sync, pinned + 8 breadth-first
+ * streams, unified memory with on-demand faults, unified memory with prefetch, and mapped
+ * zero-copy. Each wall-clock time is averaged over ITERS = 10 runs (3 for unified memory) and
+ * the output is checked against the pageable run's result.
+ *
+ * @param csvFile Open CSV stream receiving one row per strategy: mode, time in ms,
+ *                effective GB/s, speedup over the pageable baseline (in/out; must not be null).
+ * @return true if the baseline output is sorted and every other strategy reproduces it exactly.
+ *
+ * @note Allocates several 128 MB host and device buffers, writes to stdout and csvFile, and
+ *       frees everything before returning. Calls exit(EXIT_FAILURE) via testCUDA on a
+ *       CUDA error. The caller must have called cudaSetDeviceFlags(cudaDeviceMapHost)
+ *       before any other CUDA call so that mapped memory works.
+ */
 bool benchmarkPart2Pipeline(FILE* csvFile) {
     const int d = 1024;
     const int N = 32768; // 33.55M floats = 128 MB input + 128 MB output
@@ -545,6 +643,17 @@ bool benchmarkPart2Pipeline(FILE* csvFile) {
 }
 
 #ifndef P4_NO_MAIN  // check_and_time.cu includes this file for its kernels only
+/**
+ * @brief Part 2 driver: kernel study over d for int and float, then the pipeline study.
+ *
+ * Runs benchmarkPart2Kernels in the modes fixed_total_16M (int and float) and
+ * fixed_N_50k (int), then benchmarkPart2Pipeline.
+ *
+ * @return 0 if every check passed, 1 otherwise.
+ *
+ * @note Creates part2_results.csv and part2_pipeline_results.csv in the working directory
+ *       and prints the tables to stdout.
+ */
 int main() {
     // Must precede any other CUDA call to enable mapped (zero-copy) host memory
     testCUDA(cudaSetDeviceFlags(cudaDeviceMapHost));

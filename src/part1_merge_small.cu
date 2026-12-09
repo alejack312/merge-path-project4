@@ -1,12 +1,26 @@
-/******************************************************************************
- * Project 4 — Part 1: Single-Block Merge Path (|A| + |B| <= 1024)
+/**
+ * @file part1_merge_small.cu
+ * @brief Project 4, Part 1: single-block Merge Path (|A| + |B| <= 1024).
  *
  * Implements mergeSmall_k using one CUDA block:
  *   1. Coalesced cooperative copy of A and B from global -> shared memory.
  *   2. Per-thread binary search along anti-diagonal `tidx` in shared memory,
  *      keeping search bounds (low, high, mid, a_idx, b_idx) in registers.
  *   3. Coalesced write of M[tidx] back to global memory.
- ******************************************************************************/
+ *
+ * Main functions: mergeSmall_k (kernel), runPdfExample, runTestCase, main.
+ * The test harness checks every result against std::merge on the host.
+ *
+ * Dependencies: common.cuh (testCUDA, printDeviceSpecs, mergePathDiagonal), timer.h
+ * (course file, not edited), the C++ standard library, and the CUDA runtime.
+ * main() is compiled out when P4_NO_MAIN is defined (check_and_time.cu includes this
+ * file for its kernels only).
+ *
+ * Build/run: `make ARCH=sm_89`, then run the part 1 executable (no arguments). Exit code
+ * is 0 when all tests pass and 1 otherwise.
+ *
+ * @author Koshik Seeburrun, Alejandro Jackson
+ */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,11 +30,30 @@
 #include "common.cuh"
 #include "timer.h"
 
-// ---------------------------------------------------------------------------
-// Part 1 Kernel: Single-Block Merge Path (|A| + |B| <= 1024)
-// Launch with 1 block and threadsPerBlock = warp-aligned ceil32(lenA + lenB),
-// dynamic shared memory = (lenA + lenB) * sizeof(T).
-// ---------------------------------------------------------------------------
+/**
+ * @brief Part 1 kernel: single-block Merge Path merge of A and B (|A| + |B| <= 1024).
+ *
+ * Thread tidx loads one element into shared memory, then finds the Merge Path
+ * intersection on anti-diagonal tidx and writes output element M[tidx]. Loads and the
+ * final write are coalesced (consecutive threads touch adjacent addresses). Search
+ * bounds and indices live in per-thread registers.
+ *
+ * @tparam T Key type, comparable with <= and > (int or float in this project).
+ *
+ * @param A    Sorted input array in global memory, lenA keys (in, read-only).
+ * @param lenA Length of A, in [0, 1024] (in).
+ * @param B    Sorted input array in global memory, lenB keys (in, read-only).
+ * @param lenB Length of B, in [0, 1024] with lenA + lenB <= 1024 (in).
+ * @param M    Merged output in global memory, lenA + lenB keys (out).
+ *
+ * @pre Launch with 1 block and threadsPerBlock = warp-aligned ceil32(lenA + lenB)
+ *      (a multiple of 32, at most 1024), and dynamic shared memory =
+ *      (lenA + lenB) * sizeof(T) bytes. Threads with tidx >= lenA + lenB only join the
+ *      barrier. A and B must be sorted ascending.
+ * @note Writes M[0 .. lenA + lenB - 1] in global memory. On ties, the key from A comes first.
+ * @warning The __syncthreads() stays outside every thread-divergent guard so that
+ *          the idle tail threads cannot deadlock the block.
+ */
 template <typename T>
 __global__ void mergeSmall_k(
     const T* __restrict__ A, int lenA,
@@ -62,9 +95,18 @@ __global__ void mergeSmall_k(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Explicit verification of the worked example from the project PDF (page 7)
-// ---------------------------------------------------------------------------
+/**
+ * @brief Explicit verification of the worked example from the project PDF (page 7).
+ *
+ * Merges A = {1,2,5,6,6,9,11,15,16} (9 keys) and B = {4,7,8,10,12,13,14} (7 keys) with
+ * mergeSmall_k<int> and compares the result with std::merge.
+ *
+ * @return true if the GPU output equals the std::merge reference, false otherwise.
+ *
+ * @note Allocates and frees device buffers, launches one block of 32 threads (d = 16
+ *       rounded up to a warp), and prints a PASS/FAIL line and the merged array to stdout.
+ *       Calls exit(EXIT_FAILURE) via testCUDA on any CUDA error.
+ */
 bool runPdfExample() {
     std::vector<int> hA = {1, 2, 5, 6, 6, 9, 11, 15, 16};
     std::vector<int> hB = {4, 7, 8, 10, 12, 13, 14};
@@ -102,9 +144,27 @@ bool runPdfExample() {
     return ok;
 }
 
-// ---------------------------------------------------------------------------
-// Randomized edge-case verification + GPU event timing helper
-// ---------------------------------------------------------------------------
+/**
+ * @brief Randomized edge-case verification of mergeSmall_k, with optional GPU event timing.
+ *
+ * Builds two sorted random arrays on the host (fixed seed derived from lenA and lenB),
+ * merges them on the GPU, and compares with std::merge. Empty arrays are padded to one
+ * element in the allocations so cudaMalloc never receives a size of 0.
+ *
+ * @tparam T Key type (int or float). For float, keys are the random integer divided by 3.
+ *
+ * @param label          Name printed in the PASS/FAIL line (in).
+ * @param lenA           Length of A, in [0, 1024] (in).
+ * @param lenB           Length of B, in [0, 1024] with lenA + lenB <= 1024 (in).
+ * @param withDuplicates true draws keys from [0, 15] to force many equal keys; false draws
+ *                       from [0, 100000] (in).
+ * @param timeIt         true also times 1000 launches with cudaEvent_t and prints the
+ *                       average per launch in ms and us (in, default false).
+ * @return true if the GPU output equals the std::merge reference, false otherwise.
+ *
+ * @note Allocates and frees device buffers, runs one warm-up launch before timing, and
+ *       prints one line to stdout. Calls exit(EXIT_FAILURE) via testCUDA on a CUDA error.
+ */
 template <typename T>
 bool runTestCase(const char* label, int lenA, int lenB, bool withDuplicates, bool timeIt = false) {
     const int d = lenA + lenB;
@@ -186,6 +246,15 @@ bool runTestCase(const char* label, int lenA, int lenB, bool withDuplicates, boo
 }
 
 #ifndef P4_NO_MAIN  // check_and_time.cu includes this file for its kernels only
+/**
+ * @brief Part 1 test driver: runs the PDF example and the edge-case suite for int and float.
+ *
+ * Cases cover equal sizes, skewed sizes, heavy duplicates, empty A, empty B, and 1 + 1.
+ *
+ * @return 0 if every test passed, 1 if any failed.
+ *
+ * @note Prints the device specs and one line per test to stdout.
+ */
 int main() {
     printDeviceSpecs();
 
